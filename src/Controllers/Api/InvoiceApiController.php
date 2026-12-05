@@ -59,18 +59,33 @@ final class InvoiceApiController extends ApiBaseController
         $sql .= " ORDER BY i.billing_year DESC, i.billing_month DESC, r.name ASC, c.name ASC";
         $invoices = $this->db->fetchAll($sql, $params);
 
+        $invoiceIds = array_map(fn($r) => (int)$r['id'], $invoices);
+        $summaries = $this->billingService->getInvoicePaymentSummariesBatch($tenantId, $invoiceIds);
+
         foreach ($invoices as &$inv) {
+            $invId = (int)$inv['id'];
+            $summary = $summaries[$invId] ?? [
+                'paid_amount' => 0.0,
+                'direct_paid' => 0.0,
+                'carried_covered' => 0.0,
+                'balance_due' => (float)$inv['final_amount'],
+            ];
             $inv['total_units'] = (float)$inv['total_units'];
             $inv['milk_subtotal'] = (float)$inv['milk_subtotal'];
             $inv['additional_charges_total'] = (float)$inv['additional_charges_total'];
             $inv['tax_amount'] = (float)$inv['tax_amount'];
             $inv['previous_balance'] = (float)$inv['previous_balance'];
             $inv['final_amount'] = (float)$inv['final_amount'];
+            $inv['paid_amount'] = $summary['paid_amount'];
+            $inv['direct_paid'] = $summary['direct_paid'];
+            $inv['carried_covered'] = $summary['carried_covered'];
+            $inv['balance_due'] = $summary['balance_due'];
             if (!empty($inv['breakdown_json'])) {
                 $inv['breakdown'] = json_decode((string)$inv['breakdown_json'], true);
             }
             unset($inv['breakdown_json']);
         }
+        unset($inv);
 
         $this->jsonSuccess($invoices, 'Invoices retrieved', 200, [
             'total_count' => count($invoices),
@@ -108,15 +123,19 @@ final class InvoiceApiController extends ApiBaseController
         }
         unset($p);
 
+        $summary = $this->billingService->getInvoicePaymentSummary($tenantId, $id);
+
         $invoice['total_units'] = (float)$invoice['total_units'];
         $invoice['milk_subtotal'] = (float)$invoice['milk_subtotal'];
         $invoice['additional_charges_total'] = (float)$invoice['additional_charges_total'];
         $invoice['tax_amount'] = (float)$invoice['tax_amount'];
         $invoice['previous_balance'] = (float)$invoice['previous_balance'];
         $invoice['final_amount'] = (float)$invoice['final_amount'];
-
-        $paidAmount = array_sum(array_column($payments, 'amount'));
-        $balanceRemaining = max(0.0, round(((float)$invoice['final_amount']) - $paidAmount, 2));
+        $invoice['paid_amount'] = $summary['paid_amount'];
+        $invoice['direct_paid'] = $summary['direct_paid'];
+        $invoice['carried_covered'] = $summary['carried_covered'];
+        $invoice['balance_due'] = $summary['balance_due'];
+        $invoice['payment_status'] = $summary['payment_status'];
 
         $breakdown = !empty($invoice['breakdown_json']) ? json_decode((string)$invoice['breakdown_json'], true) : null;
         unset($invoice['breakdown_json']);
@@ -133,10 +152,13 @@ final class InvoiceApiController extends ApiBaseController
             'breakdown' => $breakdown,
             'payments' => $payments,
             'summary' => [
-                'final_amount' => (float)$invoice['final_amount'],
-                'paid_amount' => round($paidAmount, 2),
-                'balance_remaining' => $balanceRemaining,
-                'status' => $invoice['payment_status'],
+                'final_amount' => $summary['final_amount'],
+                'direct_paid' => $summary['direct_paid'],
+                'carried_covered' => $summary['carried_covered'],
+                'paid_amount' => $summary['paid_amount'],
+                'balance_remaining' => $summary['balance_due'],
+                'balance_due' => $summary['balance_due'],
+                'status' => $summary['payment_status'],
             ],
             'settings' => $settings,
             'whatsapp_message' => $whatsappMessage,
@@ -155,8 +177,12 @@ final class InvoiceApiController extends ApiBaseController
         }
 
         $results = $this->billingService->generateBatchInvoices($tenantId, $year, $month);
+        $count = count($results);
 
-        $this->jsonSuccess($results, "Batch generation completed: {$results['generated_count']} invoice(s) processed.");
+        $this->jsonSuccess([
+            'generated_count' => $count,
+            'invoices' => $results,
+        ], "Batch generation completed: {$count} invoice(s) processed.");
     }
 
     public function generateSingle(Request $request): void
@@ -291,12 +317,16 @@ final class InvoiceApiController extends ApiBaseController
         }
 
         $tenantId = (int)$invoice['tenant_id'];
+        $summary = $this->billingService->getInvoicePaymentSummary($tenantId, (int)$invoice['id']);
+        $invoice['paid_amount'] = $summary['paid_amount'];
+        $invoice['balance_due'] = $summary['balance_due'];
         $tenant = $this->db->fetchOne("SELECT * FROM tenants WHERE id = ?", [$tenantId]) ?? [];
         $settings = $this->db->fetchOne("SELECT * FROM tenant_settings WHERE tenant_id = ?", [$tenantId]) ?? [];
         $breakdown = !empty($invoice['breakdown_json']) ? json_decode((string)$invoice['breakdown_json'], true) : [];
 
         $this->jsonSuccess([
             'invoice' => $invoice,
+            'summary' => $summary,
             'tenant' => $tenant,
             'settings' => $settings,
             'breakdown' => $breakdown,

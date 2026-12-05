@@ -1,3 +1,5 @@
+import '../core/utils/json_parsers.dart';
+
 class AdditionalCharge {
   final int id;
   final String chargeName;
@@ -17,12 +19,12 @@ class AdditionalCharge {
 
   factory AdditionalCharge.fromJson(Map<String, dynamic> json) {
     return AdditionalCharge(
-      id: json['id'] is int ? json['id'] : int.tryParse(json['id'].toString()) ?? 0,
-      chargeName: json['charge_name'] ?? '',
-      chargeType: json['charge_type'] ?? 'flat_monthly',
-      amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
-      isTaxable: json['is_taxable'] == 1 || json['is_taxable'] == true,
-      isActive: json['is_active'] == 1 || json['is_active'] == true,
+      id: parseInt(json['id']),
+      chargeName: json['charge_name']?.toString() ?? '',
+      chargeType: json['charge_type']?.toString() ?? 'flat_monthly',
+      amount: parseDouble(json['amount']),
+      isTaxable: parseBool(json['is_taxable']),
+      isActive: parseBool(json['is_active']),
     );
   }
 

@@ -31,15 +31,24 @@ final class InvoiceController
         $custRes = ApiClient::get('/api/customers', ['status' => 'active']);
         $activeCustomersCount = count($custRes['data'] ?? []);
 
-        // Compute summaries
+        // Compute summaries (including partial payments)
         $totalBilled = 0.0;
         $totalPaid = 0.0;
+        $totalOutstanding = 0.0;
         $unpaidCount = 0;
         foreach ($invoices as $inv) {
-            $totalBilled += (float)($inv['final_amount'] ?? 0.0);
-            if (($inv['payment_status'] ?? '') === 'paid') {
-                $totalPaid += (float)($inv['final_amount'] ?? 0.0);
-            } elseif (($inv['payment_status'] ?? '') === 'unpaid') {
+            $finalAmt = (float)($inv['final_amount'] ?? 0.0);
+            $paidAmt = isset($inv['paid_amount'])
+                ? (float)$inv['paid_amount']
+                : (($inv['payment_status'] ?? '') === 'paid' ? $finalAmt : 0.0);
+            $balDue = isset($inv['balance_due'])
+                ? (float)$inv['balance_due']
+                : max(0.0, round($finalAmt - $paidAmt, 2));
+
+            $totalBilled += $finalAmt;
+            $totalPaid += $paidAmt;
+            $totalOutstanding += $balDue;
+            if (in_array(($inv['payment_status'] ?? ''), ['unpaid', 'partial'], true)) {
                 $unpaidCount++;
             }
         }
@@ -53,8 +62,9 @@ final class InvoiceController
             'year' => $year,
             'month' => $month,
             'selectedStatus' => $status,
-            'totalBilled' => $totalBilled,
-            'totalPaid' => $totalPaid,
+            'totalBilled' => round($totalBilled, 2),
+            'totalPaid' => round($totalPaid, 2),
+            'totalOutstanding' => round($totalOutstanding, 2),
             'unpaidCount' => $unpaidCount,
             'activeCustomersCount' => $activeCustomersCount,
             'queueStats' => $queueStats,
@@ -126,6 +136,7 @@ final class InvoiceController
         $invoice = $data['invoice'];
         $breakdown = $this->ensureBreakdownMatrix($data['breakdown'] ?? [], $invoice);
         $payments = $data['payments'] ?? [];
+        $summary = $data['summary'] ?? [];
         $settings = $data['settings'] ?? [];
         $tenant = Auth::tenant();
 
@@ -135,6 +146,7 @@ final class InvoiceController
             'tenant' => $tenant,
             'settings' => $settings,
             'payments' => $payments,
+            'summary' => $summary,
             'whatsappMessage' => $data['whatsapp_message'] ?? null,
             'success' => Auth::flash('success'),
             'error' => Auth::flash('error'),
@@ -155,11 +167,13 @@ final class InvoiceController
         $invoice = $data['invoice'];
         $breakdown = $this->ensureBreakdownMatrix($data['breakdown'] ?? [], $invoice);
         $settings = $data['settings'] ?? [];
+        $summary = $data['summary'] ?? [];
         $tenant = Auth::tenant();
 
         View::render('invoices/a4', [
             'invoice' => $invoice,
             'breakdown' => $breakdown,
+            'summary' => $summary,
             'tenant' => $tenant,
             'settings' => $settings,
         ], 'print');
@@ -180,11 +194,13 @@ final class InvoiceController
         $invoice = $data['invoice'];
         $breakdown = $this->ensureBreakdownMatrix($data['breakdown'] ?? [], $invoice);
         $settings = $data['settings'] ?? [];
+        $summary = $data['summary'] ?? [];
         $tenant = Auth::tenant();
 
         View::render('invoices/thermal', [
             'invoice' => $invoice,
             'breakdown' => $breakdown,
+            'summary' => $summary,
             'tenant' => $tenant,
             'settings' => $settings,
             'format' => $format,
@@ -206,6 +222,7 @@ final class InvoiceController
         $invoice = $data['invoice'];
         $breakdown = $this->ensureBreakdownMatrix($data['breakdown'] ?? [], $invoice);
         $settings = $data['settings'] ?? [];
+        $summary = $data['summary'] ?? [];
         $tenant = Auth::tenant();
 
         $viewName = str_starts_with($type, 'thermal') ? 'invoices/thermal' : 'invoices/a4';
@@ -218,6 +235,7 @@ final class InvoiceController
         $html = View::renderPartial($viewName, [
             'invoice' => $invoice,
             'breakdown' => $breakdown,
+            'summary' => $summary,
             'tenant' => $tenant,
             'settings' => $settings,
             'format' => $type === 'thermal58' ? '58mm' : '80mm',
@@ -232,18 +250,28 @@ final class InvoiceController
     {
         Auth::requireTenantAdmin();
         $invoiceId = (int)($params['id'] ?? 0);
+        $customerId = (int)$request->post('customer_id', 0);
         $amount = (float)$request->post('amount');
-        $paymentDate = (string)$request->post('payment_date', date('Y-m-d'));
+        $paymentDate = trim((string)$request->post('payment_date', date('Y-m-d')));
         $paymentMethod = (string)$request->post('payment_method', 'cash');
         $referenceNo = trim((string)$request->post('reference_no', ''));
         $notes = trim((string)$request->post('notes', ''));
+        $redirectTo = (string)$request->post('redirect_to', '');
+
+        // Resolve customer_id from invoice API if omitted in form
+        if ($customerId <= 0 && $invoiceId > 0) {
+            $invRes = ApiClient::get("/api/invoices/{$invoiceId}");
+            $customerId = (int)($invRes['data']['invoice']['customer_id'] ?? 0);
+        }
 
         // Record payment via REST API
         $res = ApiClient::post('/api/payments', [
+            'customer_id' => $customerId,
             'invoice_id' => $invoiceId,
             'amount' => $amount,
-            'payment_mode' => $paymentMethod,
-            'reference_number' => $referenceNo,
+            'payment_date' => $paymentDate !== '' ? $paymentDate : date('Y-m-d'),
+            'payment_method' => $paymentMethod,
+            'reference_no' => $referenceNo,
             'notes' => $notes,
         ]);
 
@@ -251,6 +279,27 @@ final class InvoiceController
             Auth::flash('success', "Payment of " . formatMoney($amount) . " recorded successfully!");
         } else {
             Auth::flash('error', $res['error'] ?? 'Failed to record payment.');
+        }
+
+        if ($redirectTo === 'list') {
+            $year = (int)$request->post('year', (int)date('Y'));
+            $month = (int)$request->post('month', (int)date('m'));
+            Response::redirect(url("/invoices?year={$year}&month={$month}"));
+        }
+        Response::redirect(url("/invoices/{$invoiceId}"));
+    }
+
+    public function deletePayment(Request $request, array $params): void
+    {
+        Auth::requireTenantAdmin();
+        $invoiceId = (int)($params['id'] ?? 0);
+        $paymentId = (int)($params['payment_id'] ?? 0);
+
+        $res = ApiClient::delete("/api/payments/{$paymentId}");
+        if ($res['success']) {
+            Auth::flash('success', 'Payment voided and removed successfully. Invoice balances updated.');
+        } else {
+            Auth::flash('error', $res['error'] ?? 'Failed to void payment.');
         }
 
         Response::redirect(url("/invoices/{$invoiceId}"));
@@ -359,10 +408,12 @@ final class InvoiceController
         $breakdown = $this->ensureBreakdownMatrix($data['breakdown'] ?? [], $invoice);
         $tenant = $data['tenant'] ?? [];
         $settings = $data['settings'] ?? [];
+        $summary = $data['summary'] ?? [];
 
         $html = View::renderPartial('invoices/a4', [
             'invoice' => $invoice,
             'breakdown' => $breakdown,
+            'summary' => $summary,
             'tenant' => $tenant,
             'settings' => $settings,
             'isPdf' => true,

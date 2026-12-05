@@ -5,6 +5,7 @@ namespace App\Controllers\Api;
 
 use App\Core\Auth;
 use App\Core\Request;
+use App\Services\BillingService;
 use App\Services\DeliveryService;
 use App\Services\QuotaService;
 
@@ -12,6 +13,7 @@ final class DashboardApiController extends ApiBaseController
 {
     private DeliveryService $deliveryService;
     private QuotaService $quotaService;
+    private BillingService $billingService;
 
     public function __construct()
     {
@@ -19,6 +21,7 @@ final class DashboardApiController extends ApiBaseController
         Auth::requireApiTenantAdmin();
         $this->deliveryService = new DeliveryService();
         $this->quotaService = new QuotaService();
+        $this->billingService = new BillingService();
     }
 
     public function stats(Request $request): void
@@ -32,16 +35,24 @@ final class DashboardApiController extends ApiBaseController
         $eveningStats = $this->deliveryService->getShiftStats($tenantId, $today, 'evening');
         $quota = $this->quotaService->getTenantQuota($tenantId);
 
-        // Month-to-date invoicing & collection
-        $invoiceStats = $this->db->fetchOne(
-            "SELECT 
-                COUNT(*) as total_invoices,
-                COALESCE(SUM(final_amount), 0) as total_billed,
-                COALESCE(SUM(CASE WHEN payment_status = 'paid' THEN final_amount ELSE 0 END), 0) as total_paid
-             FROM invoices
-             WHERE tenant_id = ? AND billing_month = ? AND billing_year = ?",
+        // Month-to-date invoicing & collection (accounting for partial payments)
+        $monthInvoices = $this->db->fetchAll(
+            "SELECT id, final_amount FROM invoices WHERE tenant_id = ? AND billing_month = ? AND billing_year = ?",
             [$tenantId, $currentMonth, $currentYear]
         );
+        $monthIds = array_map(fn($r) => (int)$r['id'], $monthInvoices);
+        $monthSummaries = $this->billingService->getInvoicePaymentSummariesBatch($tenantId, $monthIds);
+
+        $totalBilled = 0.0;
+        $totalInvoiceCollected = 0.0;
+        $pendingBalance = 0.0;
+        foreach ($monthInvoices as $mi) {
+            $id = (int)$mi['id'];
+            $s = $monthSummaries[$id] ?? ['final_amount' => (float)$mi['final_amount'], 'paid_amount' => 0.0, 'balance_due' => (float)$mi['final_amount']];
+            $totalBilled += $s['final_amount'];
+            $totalInvoiceCollected += $s['paid_amount'];
+            $pendingBalance += $s['balance_due'];
+        }
 
         $paymentsThisMonth = (float)$this->db->fetchValue(
             "SELECT COALESCE(SUM(amount), 0) FROM payments
@@ -75,10 +86,10 @@ final class DashboardApiController extends ApiBaseController
             'billing_month' => [
                 'month' => $currentMonth,
                 'year' => $currentYear,
-                'invoices_generated' => (int)($invoiceStats['total_invoices'] ?? 0),
-                'total_billed' => (float)($invoiceStats['total_billed'] ?? 0.0),
-                'total_collected' => round($paymentsThisMonth, 2),
-                'pending_balance' => max(0.0, round(((float)($invoiceStats['total_billed'] ?? 0.0)) - $paymentsThisMonth, 2)),
+                'invoices_generated' => count($monthInvoices),
+                'total_billed' => round($totalBilled, 2),
+                'total_collected' => round(max($paymentsThisMonth, $totalInvoiceCollected), 2),
+                'pending_balance' => round($pendingBalance, 2),
                 'unpaid_invoices_count' => $unpaidInvoicesCount,
             ],
             'unpaid_invoices_count' => $unpaidInvoicesCount,

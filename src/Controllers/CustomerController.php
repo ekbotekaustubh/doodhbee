@@ -587,4 +587,70 @@ final class CustomerController
 
         Response::redirect(url("/customers/{$customerId}/milk-card?year={$year}&month={$month}"));
     }
+
+    public function ledgerView(Request $request, array $params): void
+    {
+        Auth::requireTenantAdmin();
+        $customerId = (int)($params['id'] ?? 0);
+
+        $res = ApiClient::get("/api/customers/{$customerId}/ledger");
+        if (empty($res['success']) || empty($res['data'])) {
+            Auth::flash('error', $res['error'] ?? 'Customer ledger not found.');
+            Response::redirect(url('/customers'));
+            return;
+        }
+
+        View::render('customers/ledger', [
+            'customer' => $res['data']['customer'] ?? [],
+            'currentBalanceDue' => (float)($res['data']['current_balance_due'] ?? 0.0),
+            'ledger' => $res['data']['ledger'] ?? [],
+            'success' => Auth::flash('success'),
+            'error' => Auth::flash('error'),
+        ], 'main');
+    }
+
+    public function recordPayment(Request $request, array $params): void
+    {
+        Auth::requireTenantAdmin();
+        $customerId = (int)($params['id'] ?? 0);
+        $amount = (float)$request->post('amount');
+        $paymentDate = trim((string)$request->post('payment_date', date('Y-m-d')));
+        $paymentMethod = (string)$request->post('payment_method', 'cash');
+        $referenceNo = trim((string)$request->post('reference_no', ''));
+        $notes = trim((string)$request->post('notes', ''));
+
+        $res = ApiClient::post('/api/payments', [
+            'customer_id' => $customerId,
+            'invoice_id' => 0,
+            'amount' => $amount,
+            'payment_date' => $paymentDate !== '' ? $paymentDate : date('Y-m-d'),
+            'payment_method' => $paymentMethod,
+            'reference_no' => $referenceNo,
+            'notes' => $notes,
+        ]);
+
+        if ($res['success']) {
+            Auth::flash('success', "Payment of " . formatMoney($amount) . " recorded successfully!");
+        } else {
+            Auth::flash('error', $res['error'] ?? 'Failed to record payment.');
+        }
+
+        Response::redirect(url("/customers/{$customerId}/ledger"));
+    }
+
+    public function deletePayment(Request $request, array $params): void
+    {
+        Auth::requireTenantAdmin();
+        $customerId = (int)($params['id'] ?? 0);
+        $paymentId = (int)($params['payment_id'] ?? 0);
+
+        $res = ApiClient::delete("/api/payments/{$paymentId}");
+        if ($res['success']) {
+            Auth::flash('success', 'Payment voided and removed successfully.');
+        } else {
+            Auth::flash('error', $res['error'] ?? 'Failed to void payment.');
+        }
+
+        Response::redirect(url("/customers/{$customerId}/ledger"));
+    }
 }

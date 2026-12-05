@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../core/api/api_client.dart';
 import '../core/constants/api_constants.dart';
+import '../core/utils/json_parsers.dart';
 import '../models/customer.dart';
 import 'customer_form_screen.dart';
 import 'customer_leave_screen.dart';
@@ -22,6 +23,7 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
   List<Customer> _customers = [];
   Map<String, dynamic>? _quota;
   bool _isLoading = false;
+  String? _errorMessage;
 
   @override
   void initState() {
@@ -30,27 +32,44 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
   }
 
   Future<void> _loadCustomers() async {
-    setState(() => _isLoading = true);
-
-    final res = await _api.get(ApiConstants.customers, queryParameters: {
-      'q': _searchController.text.trim(),
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
     });
 
-    if (res.success && res.data != null) {
-      final list = (res.data as List).map((m) => Customer.fromJson(m)).toList();
-      setState(() {
-        _customers = list;
-        _quota = res.meta?['quota'];
+    try {
+      final res = await _api.get(ApiConstants.customers, queryParameters: {
+        'q': _searchController.text.trim(),
       });
-    }
+      if (!mounted) return;
 
-    setState(() => _isLoading = false);
+      if (res.success && res.data is List) {
+        final list = (res.data as List)
+            .whereType<Map>()
+            .map((m) => Customer.fromJson(Map<String, dynamic>.from(m)))
+            .toList();
+        setState(() {
+          _customers = list;
+          _quota = res.meta?['quota'] is Map ? Map<String, dynamic>.from(res.meta!['quota'] as Map) : null;
+        });
+      } else {
+        setState(() => _errorMessage = res.error ?? 'Failed to load customers');
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorMessage = 'Failed to parse customers: $e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final activeCount = _quota?['active_customers'] ?? _customers.where((c) => c.status == 'active').length;
-    final maxAllowed = _quota?['max_allowed'] ?? 5;
+    final activeCount = parseInt(_quota?['active_customers'], _customers.where((c) => c.status == 'active').length);
+    final maxAllowed = parseInt(_quota?['max_allowed'], 5);
 
     return Scaffold(
       appBar: AppBar(
@@ -127,9 +146,23 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
           Expanded(
             child: _isLoading
                 ? const Center(child: CircularProgressIndicator())
-                : _customers.isEmpty
-                    ? const Center(child: Text('No customers found'))
-                    : RefreshIndicator(
+                : _errorMessage != null
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Text(_errorMessage!, style: const TextStyle(color: Colors.red), textAlign: TextAlign.center),
+                              const SizedBox(height: 12),
+                              ElevatedButton(onPressed: _loadCustomers, child: const Text('Retry')),
+                            ],
+                          ),
+                        ),
+                      )
+                    : _customers.isEmpty
+                        ? const Center(child: Text('No customers found'))
+                        : RefreshIndicator(
                         onRefresh: _loadCustomers,
                         child: ListView.builder(
                           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -154,8 +187,14 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
                                     Text('${c.phone} • ${c.routeName}'),
                                     const SizedBox(height: 2),
                                     Text(
-                                      'Daily: ${c.totalDailyQuantity.toStringAsFixed(1)}L (${c.milkTypes})',
-                                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF0284C7)),
+                                      c.balanceDue > 0.009
+                                          ? 'Daily: ${c.totalDailyQuantity.toStringAsFixed(1)}L (${c.milkTypes}) • Due: ₹${c.balanceDue.toStringAsFixed(0)}'
+                                          : 'Daily: ${c.totalDailyQuantity.toStringAsFixed(1)}L (${c.milkTypes})',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                        color: c.balanceDue > 0.009 ? const Color(0xFFDC2626) : const Color(0xFF0284C7),
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -173,10 +212,11 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
                                         MaterialPageRoute(builder: (_) => CustomerLeaveScreen(customerId: c.id, customerName: c.name)),
                                       );
                                     } else if (val == 'ledger') {
-                                      Navigator.push(
+                                      await Navigator.push(
                                         context,
                                         MaterialPageRoute(builder: (_) => CustomerLedgerScreen(customerId: c.id, customerName: c.name)),
                                       );
+                                      _loadCustomers();
                                     } else if (val == 'milk_card') {
                                       Navigator.push(
                                         context,

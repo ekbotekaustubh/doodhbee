@@ -79,7 +79,17 @@ final class WhatsAppService
     public function formatInvoiceMessage(array $invoice, array $tenant, array $settings): string
     {
         $monthName = date('F Y', mktime(0, 0, 0, (int)$invoice['billing_month'], 10, (int)$invoice['billing_year']));
-        $finalAmt = number_format((float)$invoice['final_amount'], 2);
+        $finalAmtNum = (float)$invoice['final_amount'];
+        $finalAmt = number_format($finalAmtNum, 2);
+        $paidNum = isset($invoice['paid_amount']) ? (float)$invoice['paid_amount'] : 0.0;
+        $balNum = isset($invoice['balance_due']) ? (float)$invoice['balance_due'] : $finalAmtNum;
+
+        if (!isset($invoice['paid_amount']) && !empty($invoice['tenant_id']) && !empty($invoice['id'])) {
+            $summary = (new BillingService())->getInvoicePaymentSummary((int)$invoice['tenant_id'], (int)$invoice['id']);
+            $paidNum = $summary['paid_amount'];
+            $balNum = $summary['balance_due'];
+        }
+
         $totalUnits = number_format((float)$invoice['total_units'], 1);
         $businessName = !empty($tenant['business_name']) ? $tenant['business_name'] : 'DoodhBee Dairy';
         $customerName = !empty($invoice['customer_name']) ? $invoice['customer_name'] : 'Valued Customer';
@@ -98,7 +108,6 @@ final class WhatsAppService
             "",
             "• Total Delivered: *{$totalUnits} L*",
             "• Total Amount: *₹{$finalAmt}*",
-            "• Bill Status: *{$statusLabel}*",
         ];
 
         // Previous balance note if any
@@ -107,10 +116,20 @@ final class WhatsAppService
             $lines[] = "• Previous Outstanding: *₹{$prevBal}*";
         }
 
-        // UPI Payment details if available
-        if (!empty($settings['upi_id'])) {
+        if ($paidNum > 0) {
+            $paidFmt = number_format($paidNum, 2);
+            $balFmt = number_format($balNum, 2);
+            $lines[] = "• Paid So Far: *₹{$paidFmt}*";
+            $lines[] = "• Balance Due: *₹{$balFmt}*";
+        }
+
+        $lines[] = "• Bill Status: *{$statusLabel}*";
+
+        // UPI Payment details if available and balance remains
+        if (!empty($settings['upi_id']) && $balNum > 0) {
             $upiId = $settings['upi_id'];
-            $upiLink = "upi://pay?pa={$upiId}&pn=" . urlencode($businessName) . "&am={$finalAmt}&cu=INR&tn=" . urlencode("Milk Bill #{$invoice['id']}");
+            $upiAmt = number_format($balNum, 2, '.', '');
+            $upiLink = "upi://pay?pa={$upiId}&pn=" . urlencode($businessName) . "&am={$upiAmt}&cu=INR&tn=" . urlencode("Milk Bill #{$invoice['id']}");
             $lines[] = "";
             $lines[] = "💳 *Instant UPI Payment:*";
             $lines[] = "UPI ID: *{$upiId}*";

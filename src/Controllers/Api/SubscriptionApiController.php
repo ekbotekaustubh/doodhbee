@@ -46,6 +46,10 @@ final class SubscriptionApiController extends ApiBaseController
         $invoices = [];
         try {
             $invoices = $this->invoiceService->getTenantInvoices($tenantId);
+            foreach ($invoices as &$inv) {
+                $inv['public_pdf_url'] = SubscriptionInvoiceService::getPublicPdfUrl((int)$inv['id'], $tenantId);
+            }
+            unset($inv);
         } catch (\Throwable $e) {
             error_log('Subscription invoices fetch failed: ' . $e->getMessage());
         }
@@ -158,11 +162,12 @@ final class SubscriptionApiController extends ApiBaseController
         $invoices = [];
         try {
             $invoices = $this->invoiceService->getTenantInvoices($tenantId);
+            foreach ($invoices as &$inv) {
+                $inv['public_pdf_url'] = SubscriptionInvoiceService::getPublicPdfUrl((int)$inv['id'], $tenantId);
+            }
+            unset($inv);
         } catch (\Throwable $e) {
             error_log('Subscription invoices fetch failed: ' . $e->getMessage());
-        }
-        foreach ($invoices as &$inv) {
-            $inv['public_pdf_url'] = SubscriptionInvoiceService::getPublicPdfUrl((int)$inv['id'], $tenantId);
         }
         $this->jsonSuccess($invoices);
     }

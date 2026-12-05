@@ -1,3 +1,5 @@
+import '../core/utils/json_parsers.dart';
+
 class Invoice {
   final int id;
   final int customerId;
@@ -10,6 +12,7 @@ class Invoice {
   final double subtotalAmount;
   final double taxAmount;
   final double extraCharges;
+  final double previousBalance;
   final double finalAmount;
   final double paidAmount;
   final double balanceDue;
@@ -28,6 +31,7 @@ class Invoice {
     required this.subtotalAmount,
     required this.taxAmount,
     required this.extraCharges,
+    this.previousBalance = 0.0,
     required this.finalAmount,
     required this.paidAmount,
     required this.balanceDue,
@@ -36,25 +40,34 @@ class Invoice {
   });
 
   bool get isPaid => paymentStatus == 'paid';
+  bool get isPartial => paymentStatus == 'partial';
 
   factory Invoice.fromJson(Map<String, dynamic> json) {
+    final finalAmt = parseDouble(json['final_amount']);
+    final paidAmt = parseDouble(json['paid_amount']);
+    final rawBal = json['balance_due'] ?? json['balance_remaining'];
+    final balDue = rawBal != null
+        ? parseDouble(rawBal)
+        : (finalAmt - paidAmt > 0 ? finalAmt - paidAmt : 0.0);
+
     return Invoice(
-      id: json['id'] ?? 0,
-      customerId: json['customer_id'] ?? 0,
-      customerName: json['customer_name'] ?? 'Customer',
-      customerPhone: json['customer_phone'] ?? '',
-      customerAddress: json['customer_address'],
-      month: json['billing_month'] ?? 1,
-      year: json['billing_year'] ?? 2026,
-      totalUnits: (json['total_units'] as num?)?.toDouble() ?? 0.0,
-      subtotalAmount: (json['milk_subtotal'] as num?)?.toDouble() ?? (json['subtotal_amount'] as num?)?.toDouble() ?? 0.0,
-      taxAmount: (json['tax_amount'] as num?)?.toDouble() ?? 0.0,
-      extraCharges: (json['additional_charges_total'] as num?)?.toDouble() ?? (json['extra_charges'] as num?)?.toDouble() ?? 0.0,
-      finalAmount: (json['final_amount'] as num?)?.toDouble() ?? 0.0,
-      paidAmount: (json['paid_amount'] as num?)?.toDouble() ?? 0.0,
-      balanceDue: (json['balance_due'] as num?)?.toDouble() ?? (json['balance_remaining'] as num?)?.toDouble() ?? 0.0,
-      paymentStatus: json['payment_status'] ?? 'unpaid',
-      generatedAt: json['generated_at'],
+      id: parseInt(json['id']),
+      customerId: parseInt(json['customer_id']),
+      customerName: json['customer_name']?.toString() ?? 'Customer',
+      customerPhone: json['customer_phone']?.toString() ?? '',
+      customerAddress: json['customer_address']?.toString(),
+      month: parseInt(json['billing_month'], 1),
+      year: parseInt(json['billing_year'], 2026),
+      totalUnits: parseDouble(json['total_units']),
+      subtotalAmount: parseDouble(json['milk_subtotal'] ?? json['subtotal_amount']),
+      taxAmount: parseDouble(json['tax_amount']),
+      extraCharges: parseDouble(json['additional_charges_total'] ?? json['extra_charges']),
+      previousBalance: parseDouble(json['previous_balance']),
+      finalAmount: finalAmt,
+      paidAmount: paidAmt,
+      balanceDue: balDue,
+      paymentStatus: json['payment_status']?.toString() ?? 'unpaid',
+      generatedAt: json['generated_at']?.toString(),
     );
   }
 }

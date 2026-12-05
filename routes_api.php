@@ -135,6 +135,7 @@ return function (Router $router): void {
     // 8. Payments & Ledger
     $router->get('/api/invoices/{id}/payments', [PaymentApiController::class, 'invoicePayments'], ['api.tenant']);
     $router->post('/api/payments', [PaymentApiController::class, 'store'], ['api.tenant']);
+    $router->delete('/api/payments/{id}', [PaymentApiController::class, 'destroy'], ['api.tenant']);
     $router->get('/api/customers/{id}/ledger', [PaymentApiController::class, 'customerLedger'], ['api.tenant']);
 
     // 9. Settings, Taxes & Charges

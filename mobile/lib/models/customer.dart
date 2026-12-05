@@ -1,3 +1,5 @@
+import '../core/utils/json_parsers.dart';
+
 class CustomerSubscription {
   final int id;
   final int productId;
@@ -23,15 +25,15 @@ class CustomerSubscription {
 
   factory CustomerSubscription.fromJson(Map<String, dynamic> json) {
     return CustomerSubscription(
-      id: json['id'] ?? 0,
-      productId: json['product_id'] ?? 0,
-      productName: json['product_name'] ?? 'Milk',
-      productCode: json['product_code'] ?? 'cow',
-      unit: json['unit'] ?? 'L',
-      defaultQuantity: (json['default_quantity'] as num?)?.toDouble() ?? 1.0,
-      customRate: (json['custom_rate'] as num?)?.toDouble(),
-      effectiveRate: (json['effective_rate'] as num?)?.toDouble() ?? 60.0,
-      shift: json['shift'] ?? 'both',
+      id: parseInt(json['id']),
+      productId: parseInt(json['product_id']),
+      productName: json['product_name']?.toString() ?? 'Milk',
+      productCode: json['product_code']?.toString() ?? 'cow',
+      unit: json['unit']?.toString() ?? 'L',
+      defaultQuantity: parseDouble(json['default_quantity'], 1.0),
+      customRate: parseNullableDouble(json['custom_rate']),
+      effectiveRate: parseDouble(json['effective_rate'], 60.0),
+      shift: json['shift']?.toString() ?? 'both',
     );
   }
 }
@@ -47,6 +49,7 @@ class Customer {
   final String status;
   final List<CustomerSubscription> subscriptions;
   final double totalDailyQuantity;
+  final double balanceDue;
 
   Customer({
     required this.id,
@@ -59,24 +62,30 @@ class Customer {
     required this.status,
     required this.subscriptions,
     required this.totalDailyQuantity,
+    this.balanceDue = 0.0,
   });
 
   factory Customer.fromJson(Map<String, dynamic> json) {
-    final rawSubs = json['subscriptions'] as List? ?? [];
-    final subs = rawSubs.map((s) => CustomerSubscription.fromJson(s)).toList();
+    final rawSubs = json['subscriptions'] is List ? (json['subscriptions'] as List) : [];
+    final subs = rawSubs
+        .whereType<Map>()
+        .map((s) => CustomerSubscription.fromJson(Map<String, dynamic>.from(s)))
+        .toList();
 
     return Customer(
-      id: json['id'] ?? 0,
-      routeId: (json['route_id'] as num?)?.toInt(),
-      name: json['name'] ?? '',
-      phone: json['phone'] ?? '',
-      address: json['address'] ?? '',
-      routeName: json['route_name'] ?? 'Main Route',
-      milkTypes: json['milk_types'] ?? 'cow',
-      status: json['status'] ?? 'active',
+      id: parseInt(json['id']),
+      routeId: parseNullableInt(json['route_id']),
+      name: json['name']?.toString() ?? '',
+      phone: json['phone']?.toString() ?? '',
+      address: json['address']?.toString() ?? '',
+      routeName: json['route_name']?.toString() ?? 'Main Route',
+      milkTypes: json['milk_types']?.toString() ?? 'cow',
+      status: json['status']?.toString() ?? 'active',
       subscriptions: subs,
-      totalDailyQuantity: (json['total_daily_quantity'] as num?)?.toDouble() ??
-          subs.fold(0.0, (sum, s) => sum + s.defaultQuantity),
+      totalDailyQuantity: json['total_daily_quantity'] != null
+          ? parseDouble(json['total_daily_quantity'])
+          : subs.fold(0.0, (sum, s) => sum + s.defaultQuantity),
+      balanceDue: parseDouble(json['balance_due']),
     );
   }
 }

@@ -5,14 +5,19 @@ namespace App\Controllers\Api;
 
 use App\Core\Auth;
 use App\Core\Request;
+use App\Services\BillingService;
 
 final class PaymentApiController extends ApiBaseController
 {
+    private BillingService $billingService;
+
     public function __construct()
     {
         parent::__construct();
         Auth::requireApiTenantAdmin();
+        $this->billingService = new BillingService();
     }
+
     public function invoicePayments(Request $request, array $params): void
     {
         $tenantId = $this->tenantId();
@@ -27,15 +32,20 @@ final class PaymentApiController extends ApiBaseController
             "SELECT * FROM payments WHERE invoice_id = ? AND tenant_id = ? ORDER BY payment_date DESC, id DESC",
             [$invoiceId, $tenantId]
         );
+        foreach ($payments as &$p) {
+            $p['amount'] = (float)$p['amount'];
+        }
+        unset($p);
 
-        $totalPaid = array_sum(array_column($payments, 'amount'));
-        $balance = max(0.0, round(((float)$invoice['final_amount']) - $totalPaid, 2));
+        $summary = $this->billingService->getInvoicePaymentSummary($tenantId, $invoiceId);
 
         $this->jsonSuccess($payments, 'Payments retrieved', 200, [
-            'invoice_amount' => (float)$invoice['final_amount'],
-            'total_paid' => round($totalPaid, 2),
-            'balance_due' => $balance,
-            'status' => $invoice['payment_status'],
+            'invoice_amount' => $summary['final_amount'],
+            'direct_paid' => $summary['direct_paid'],
+            'carried_covered' => $summary['carried_covered'],
+            'total_paid' => $summary['paid_amount'],
+            'balance_due' => $summary['balance_due'],
+            'status' => $summary['payment_status'],
         ]);
     }
 
@@ -44,10 +54,14 @@ final class PaymentApiController extends ApiBaseController
         $tenantId = $this->tenantId();
         $customerId = (int)$request->input('customer_id', 0);
         $invoiceId = (int)$request->input('invoice_id', 0);
-        $amount = (float)$request->input('amount', 0.0);
-        $paymentDate = (string)$request->input('payment_date', date('Y-m-d'));
-        $method = strtolower(trim((string)$request->input('payment_method', 'upi')));
-        $refNo = trim((string)$request->input('reference_no', ''));
+        $amount = round((float)$request->input('amount', 0.0), 2);
+        $paymentDate = trim((string)$request->input('payment_date', date('Y-m-d')));
+        if ($paymentDate === '') {
+            $paymentDate = date('Y-m-d');
+        }
+        $rawMethod = $request->input('payment_method', $request->input('payment_mode', 'upi'));
+        $method = strtolower(trim((string)$rawMethod));
+        $refNo = trim((string)$request->input('reference_no', $request->input('reference_number', '')));
         $notes = trim((string)$request->input('notes', ''));
 
         $errors = $this->validate([
@@ -64,6 +78,10 @@ final class PaymentApiController extends ApiBaseController
             $errors['amount'] = 'Payment amount must be greater than 0.';
         }
 
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $paymentDate)) {
+            $errors['payment_date'] = 'Invalid payment date format (expected YYYY-MM-DD).';
+        }
+
         if (!in_array($method, ['upi', 'cash', 'bank_transfer', 'cheque', 'other'], true)) {
             $method = 'upi';
         }
@@ -77,7 +95,10 @@ final class PaymentApiController extends ApiBaseController
             $this->jsonError('Customer not found.', 404, 'NOT_FOUND');
         }
 
-        // Multi-tenant isolation guard: Verify invoice belongs to this tenant and customer
+        // Ensure all invoices for this customer are reconciled before checking payable balance
+        $this->billingService->reconcileCustomerInvoices($tenantId, $customerId);
+
+        // Multi-tenant isolation guard & overpayment prevention
         if ($invoiceId > 0) {
             $invoice = $this->db->fetchOne(
                 "SELECT id, final_amount FROM invoices WHERE id = ? AND tenant_id = ? AND customer_id = ?",
@@ -85,6 +106,49 @@ final class PaymentApiController extends ApiBaseController
             );
             if (!$invoice) {
                 $this->jsonError('Invoice not found or unauthorized for this customer and tenant.', 404, 'NOT_FOUND');
+            }
+
+            $invSummary = $this->billingService->getInvoicePaymentSummary($tenantId, $invoiceId);
+            $balanceDue = $invSummary['balance_due'];
+            if ($balanceDue <= 0.009) {
+                $this->jsonError('This invoice is already paid in full. Overpayment is not allowed.', 422, 'OVERPAYMENT_NOT_ALLOWED', [
+                    'amount' => 'No balance remaining on this invoice.',
+                ]);
+            }
+            if ($amount > $balanceDue + 0.009) {
+                $this->jsonError(
+                    'Overpayment is not allowed. Maximum payable balance for this invoice is ₹' . number_format($balanceDue, 2) . '.',
+                    422,
+                    'OVERPAYMENT_NOT_ALLOWED',
+                    ['amount' => 'Amount exceeds remaining invoice balance of ₹' . number_format($balanceDue, 2) . '.']
+                );
+            }
+        } else {
+            $custSummary = $this->billingService->getCustomerBalanceSummary($tenantId, $customerId);
+            $customerDue = $custSummary['balance_due'];
+            if ($customerDue <= 0.009) {
+                $this->jsonError('Customer has no pending balance due. Overpayment is not allowed.', 422, 'OVERPAYMENT_NOT_ALLOWED', [
+                    'amount' => 'No pending balance due for this customer.',
+                ]);
+            }
+            if ($amount > $customerDue + 0.009) {
+                $this->jsonError(
+                    'Overpayment is not allowed. Maximum payable balance for this customer is ₹' . number_format($customerDue, 2) . '.',
+                    422,
+                    'OVERPAYMENT_NOT_ALLOWED',
+                    ['amount' => 'Amount exceeds total customer balance due of ₹' . number_format($customerDue, 2) . '.']
+                );
+            }
+
+            // Link customer-level payment to the latest unpaid/partial invoice (which already carries prior balances)
+            $latestOpenInvoice = $this->db->fetchOne(
+                "SELECT id FROM invoices
+                 WHERE tenant_id = ? AND customer_id = ? AND payment_status IN ('unpaid', 'partial')
+                 ORDER BY billing_year DESC, billing_month DESC LIMIT 1",
+                [$tenantId, $customerId]
+            );
+            if ($latestOpenInvoice) {
+                $invoiceId = (int)$latestOpenInvoice['id'];
             }
         }
 
@@ -97,31 +161,61 @@ final class PaymentApiController extends ApiBaseController
             );
             $paymentId = (int)$this->db->lastInsertId();
 
-            // If linked to an invoice, recalculate payment_status
-            if ($invoiceId > 0) {
-                $invoice = $this->db->fetchOne("SELECT final_amount FROM invoices WHERE id = ? AND tenant_id = ?", [$invoiceId, $tenantId]);
-                if ($invoice) {
-                    $totalPaid = (float)$this->db->fetchValue(
-                        "SELECT COALESCE(SUM(amount), 0) FROM payments WHERE invoice_id = ? AND tenant_id = ?",
-                        [$invoiceId, $tenantId]
-                    );
-
-                    $finalAmt = (float)$invoice['final_amount'];
-                    $newStatus = 'unpaid';
-                    if ($totalPaid >= $finalAmt) {
-                        $newStatus = 'paid';
-                    } elseif ($totalPaid > 0) {
-                        $newStatus = 'partial';
-                    }
-
-                    $this->db->execute("UPDATE invoices SET payment_status = ? WHERE id = ? AND tenant_id = ?", [$newStatus, $invoiceId, $tenantId]);
-                }
-            }
+            // Reconcile all invoices of this customer (updates current, prior carried-forward, and subsequent bills)
+            $this->billingService->reconcileCustomerInvoices($tenantId, $customerId);
         });
 
         $payment = $this->db->fetchOne("SELECT * FROM payments WHERE id = ?", [$paymentId]);
+        if ($payment) {
+            $payment['amount'] = (float)$payment['amount'];
+        }
 
-        $this->jsonSuccess($payment, 'Payment recorded successfully', 201);
+        $extraMeta = [
+            'customer_balance' => $this->billingService->getCustomerBalanceSummary($tenantId, $customerId),
+        ];
+        if ($invoiceId > 0) {
+            $extraMeta['invoice_summary'] = $this->billingService->getInvoicePaymentSummary($tenantId, $invoiceId);
+        }
+
+        $this->jsonSuccess($payment, 'Payment recorded successfully', 201, $extraMeta);
+    }
+
+    public function destroy(Request $request, array $params): void
+    {
+        $tenantId = $this->tenantId();
+        $paymentId = (int)($params['id'] ?? 0);
+
+        $payment = $this->db->fetchOne(
+            "SELECT * FROM payments WHERE id = ? AND tenant_id = ?",
+            [$paymentId, $tenantId]
+        );
+        if (!$payment) {
+            $this->jsonError('Payment not found.', 404, 'NOT_FOUND');
+        }
+
+        $customerId = (int)$payment['customer_id'];
+        $invoiceId = (int)($payment['invoice_id'] ?? 0);
+
+        $this->db->transaction(function () use ($tenantId, $paymentId, $customerId) {
+            $this->db->execute(
+                "DELETE FROM payments WHERE id = ? AND tenant_id = ?",
+                [$paymentId, $tenantId]
+            );
+            $this->billingService->reconcileCustomerInvoices($tenantId, $customerId);
+        });
+
+        $extraMeta = [
+            'customer_balance' => $this->billingService->getCustomerBalanceSummary($tenantId, $customerId),
+        ];
+        if ($invoiceId > 0) {
+            $extraMeta['invoice_summary'] = $this->billingService->getInvoicePaymentSummary($tenantId, $invoiceId);
+        }
+
+        $this->jsonSuccess([
+            'deleted_payment_id' => $paymentId,
+            'customer_id' => $customerId,
+            'invoice_id' => $invoiceId > 0 ? $invoiceId : null,
+        ], 'Payment voided and removed successfully', 200, $extraMeta);
     }
 
     public function customerLedger(Request $request, array $params): void
@@ -141,7 +235,8 @@ final class PaymentApiController extends ApiBaseController
         }
 
         $invoices = $this->db->fetchAll(
-            "SELECT id, billing_month, billing_year, final_amount, payment_status, generated_at as entry_date
+            "SELECT id, billing_month, billing_year, milk_subtotal, additional_charges_total, tax_amount,
+                    previous_balance, final_amount, payment_status, generated_at as entry_date
              FROM invoices WHERE tenant_id = ? AND customer_id = ? ORDER BY billing_year ASC, billing_month ASC",
             [$tenantId, $customerId]
         );
@@ -152,16 +247,32 @@ final class PaymentApiController extends ApiBaseController
             [$tenantId, $customerId]
         );
 
-        // Build unified chronological ledger entries
+        // Build unified chronological ledger entries.
+        // Debit each invoice's current-period charges (excluding previous_balance) so carried-forward dues are never double-counted.
         $ledger = [];
         foreach ($invoices as $inv) {
+            $currentPeriodCharges = round(
+                (float)$inv['milk_subtotal'] + (float)$inv['additional_charges_total'] + (float)$inv['tax_amount'],
+                2
+            );
+            $prevBal = (float)$inv['previous_balance'];
+            $monthLabel = date('F Y', mktime(0, 0, 0, (int)$inv['billing_month'], 10, (int)$inv['billing_year']));
+            $desc = "Milk Invoice for {$monthLabel}";
+            if ($prevBal > 0) {
+                $desc .= " (Bill ₹" . number_format((float)$inv['final_amount'], 2) . " incl. ₹" . number_format($prevBal, 2) . " prev. due)";
+            }
+
             $ledger[] = [
                 'type' => 'invoice',
                 'id' => (int)$inv['id'],
+                'invoice_id' => (int)$inv['id'],
                 'date' => substr((string)$inv['entry_date'], 0, 10),
-                'description' => "Milk Invoice for " . date('F Y', mktime(0, 0, 0, (int)$inv['billing_month'], 10, (int)$inv['billing_year'])),
-                'debit' => (float)$inv['final_amount'],
+                'sort_order' => 0,
+                'description' => $desc,
+                'debit' => $currentPeriodCharges,
                 'credit' => 0.00,
+                'bill_total' => (float)$inv['final_amount'],
+                'previous_balance' => $prevBal,
                 'status' => $inv['payment_status'],
             ];
         }
@@ -170,26 +281,39 @@ final class PaymentApiController extends ApiBaseController
             $ledger[] = [
                 'type' => 'payment',
                 'id' => (int)$pay['id'],
+                'invoice_id' => $pay['invoice_id'] !== null ? (int)$pay['invoice_id'] : null,
                 'date' => (string)$pay['entry_date'],
+                'sort_order' => 1,
                 'description' => "Payment received (" . strtoupper((string)$pay['payment_method']) . ")" . (!empty($pay['reference_no']) ? " Ref: {$pay['reference_no']}" : ''),
                 'debit' => 0.00,
                 'credit' => (float)$pay['amount'],
+                'payment_method' => $pay['payment_method'],
+                'reference_no' => $pay['reference_no'],
+                'notes' => $pay['notes'],
                 'status' => 'completed',
             ];
         }
 
-        // Sort by date ascending
-        usort($ledger, fn($a, $b) => strcmp($a['date'], $b['date']));
+        // Sort by date ascending, invoices before payments on same date
+        usort($ledger, function ($a, $b) {
+            $cmp = strcmp($a['date'], $b['date']);
+            if ($cmp !== 0) {
+                return $cmp;
+            }
+            return ($a['sort_order'] <=> $b['sort_order']) ?: ($a['id'] <=> $b['id']);
+        });
 
         $runningBalance = 0.0;
         foreach ($ledger as &$entry) {
             $runningBalance += ($entry['debit'] - $entry['credit']);
             $entry['balance_after'] = round($runningBalance, 2);
+            unset($entry['sort_order']);
         }
+        unset($entry);
 
         $this->jsonSuccess([
             'customer' => $customer,
-            'current_balance_due' => round($runningBalance, 2),
+            'current_balance_due' => max(0.0, round($runningBalance, 2)),
             'ledger' => $ledger,
         ]);
     }

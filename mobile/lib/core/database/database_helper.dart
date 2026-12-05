@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
+import '../utils/json_parsers.dart';
 
 class DatabaseHelper {
   static final DatabaseHelper _instance = DatabaseHelper._internal();
@@ -114,7 +115,8 @@ class DatabaseHelper {
     final batch = db.batch();
 
     for (var it in items) {
-      final customerId = it['customer_id'] as int;
+      final customerId = parseInt(it['customer_id']);
+      if (customerId <= 0) continue;
 
       // If customer has a pending outbox modification that hasn't synced to server yet, keep the local optimistic state
       if (pendingCustomerIds.contains(customerId)) {
@@ -130,21 +132,21 @@ class DatabaseHelper {
 
       // Insert the authoritative server record (synced = 1)
       batch.insert('deliveries', {
-        'server_id': it['id'],
+        'server_id': parseNullableInt(it['id']),
         'customer_id': customerId,
-        'customer_name': it['customer_name'] ?? 'Customer',
-        'customer_phone': it['customer_phone'] ?? '',
-        'address': it['address'] ?? '',
-        'route_name': it['route_name'] ?? 'Main Route',
-        'product_id': it['product_id'] ?? 1,
-        'product_name': it['product_name'] ?? 'Fresh Milk',
-        'unit': it['unit'] ?? 'L',
+        'customer_name': it['customer_name']?.toString() ?? 'Customer',
+        'customer_phone': it['customer_phone']?.toString() ?? '',
+        'address': it['address']?.toString() ?? '',
+        'route_name': it['route_name']?.toString() ?? 'Main Route',
+        'product_id': parseInt(it['product_id'], 1),
+        'product_name': it['product_name']?.toString() ?? 'Fresh Milk',
+        'unit': it['unit']?.toString() ?? 'L',
         'delivery_date': date,
         'shift': shift,
-        'quantity': (it['quantity'] as num?)?.toDouble() ?? 1.0,
-        'status': it['status'] ?? 'pending',
-        'notes': it['notes'] ?? '',
-        'is_on_leave': (it['is_on_leave'] == true || it['status'] == 'leave') ? 1 : 0,
+        'quantity': parseDouble(it['quantity'], 1.0),
+        'status': it['status']?.toString() ?? 'pending',
+        'notes': it['notes']?.toString() ?? '',
+        'is_on_leave': (parseBool(it['is_on_leave']) || it['status'] == 'leave') ? 1 : 0,
         'synced': 1,
       });
     }

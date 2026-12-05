@@ -1253,6 +1253,120 @@ runTest("Razorpay Payment Gateway: Order, Signature Verify, Idempotent Fulfillme
     }
 }, $passed, $failed);
 
+// TEST: Partial Payments, Carry-Forward Unpaid Dues & Payment Deletion Reconciliation
+runTest("Partial Payments, Carry-Forward Dues & Payment Void Reconciliation", function() use ($billingService, $db) {
+    $routeId = (int)$db->fetchValue("SELECT id FROM routes WHERE tenant_id = 1 LIMIT 1");
+    $prod = $db->fetchOne("SELECT id, default_rate FROM products WHERE tenant_id = 1 AND code = 'cow'");
+    $prodId = (int)$prod['id'];
+
+    $db->execute(
+        "INSERT INTO customers (tenant_id, route_id, name, phone, address, milk_types, status) VALUES (1, ?, 'Partial Pay Test Customer', '9898989898', 'Test Lane', 'cow', 'active')",
+        [$routeId]
+    );
+    $custId = (int)$db->lastInsertId();
+    $db->execute(
+        "INSERT INTO customer_subscriptions (tenant_id, customer_id, product_id, default_quantity, custom_rate, shift, is_active) VALUES (1, ?, ?, 2.00, 60.00, 'morning', 1)",
+        [$custId, $prodId]
+    );
+
+    try {
+        // Insert 5 days of deliveries in Jan 2025, 4 days in Feb 2025, 3 days in Mar 2025
+        for ($d = 1; $d <= 5; $d++) {
+            $dt = sprintf('2025-01-%02d', $d);
+            $db->execute("INSERT INTO daily_deliveries (tenant_id, customer_id, delivery_date, shift, quantity, status) VALUES (1, ?, ?, 'morning', 2.00, 'delivered')", [$custId, $dt]);
+            $delId = (int)$db->lastInsertId();
+            $db->execute("INSERT INTO daily_delivery_items (tenant_id, delivery_id, product_id, quantity, unit_price, status) VALUES (1, ?, ?, 2.00, 60.00, 'delivered')", [$delId, $prodId]);
+        }
+        for ($d = 1; $d <= 4; $d++) {
+            $dt = sprintf('2025-02-%02d', $d);
+            $db->execute("INSERT INTO daily_deliveries (tenant_id, customer_id, delivery_date, shift, quantity, status) VALUES (1, ?, ?, 'morning', 2.00, 'delivered')", [$custId, $dt]);
+            $delId = (int)$db->lastInsertId();
+            $db->execute("INSERT INTO daily_delivery_items (tenant_id, delivery_id, product_id, quantity, unit_price, status) VALUES (1, ?, ?, 2.00, 60.00, 'delivered')", [$delId, $prodId]);
+        }
+        for ($d = 1; $d <= 3; $d++) {
+            $dt = sprintf('2025-03-%02d', $d);
+            $db->execute("INSERT INTO daily_deliveries (tenant_id, customer_id, delivery_date, shift, quantity, status) VALUES (1, ?, ?, 'morning', 2.00, 'delivered')", [$custId, $dt]);
+            $delId = (int)$db->lastInsertId();
+            $db->execute("INSERT INTO daily_delivery_items (tenant_id, delivery_id, product_id, quantity, unit_price, status) VALUES (1, ?, ?, 2.00, 60.00, 'delivered')", [$delId, $prodId]);
+        }
+
+        // 1. Generate Jan 2025 bill (unpaid) and Feb 2025 bill -> Jan full amount must carry forward
+        $jan = $billingService->generateOrUpdateInvoice(1, $custId, 2025, 1);
+        $janId = (int)$jan['invoice_id'];
+        $feb = $billingService->generateOrUpdateInvoice(1, $custId, 2025, 2);
+        $febId = (int)$feb['invoice_id'];
+
+        if (abs((float)$feb['previous_balance'] - (float)$jan['final_amount']) > 0.01) {
+            throw new \Exception("Unpaid Jan bill ({$jan['final_amount']}) did not carry forward to Feb ({$feb['previous_balance']})");
+        }
+
+        // 2. Record partial payment of 200 on Jan 2025 -> Feb previous_balance should drop by 200
+        $db->execute(
+            "INSERT INTO payments (tenant_id, customer_id, invoice_id, amount, payment_date, payment_method) VALUES (1, ?, ?, 200.00, '2025-02-02', 'cash')",
+            [$custId, $janId]
+        );
+        $janPayId = (int)$db->lastInsertId();
+        $billingService->reconcileCustomerInvoices(1, $custId);
+
+        $janSummary = $billingService->getInvoicePaymentSummary(1, $janId);
+        $febRow = $db->fetchOne("SELECT previous_balance, final_amount, payment_status FROM invoices WHERE id = ?", [$febId]);
+        $expectedJanDue = round((float)$jan['final_amount'] - 200.00, 2);
+
+        if ($janSummary['payment_status'] !== 'partial' || abs($janSummary['balance_due'] - $expectedJanDue) > 0.01) {
+            throw new \Exception("Jan invoice partial status/balance mismatch: " . json_encode($janSummary));
+        }
+        if (abs((float)$febRow['previous_balance'] - $expectedJanDue) > 0.01) {
+            throw new \Exception("Feb previous_balance should equal Jan remaining due ({$expectedJanDue}), got {$febRow['previous_balance']}");
+        }
+
+        // 3. Recalculating Jan invoice must NOT double-subtract the 200 payment
+        $janRecalc = $billingService->generateOrUpdateInvoice(1, $custId, 2025, 1);
+        if (abs((float)$janRecalc['final_amount'] - (float)$jan['final_amount']) > 0.01 || $janRecalc['payment_status'] !== 'partial') {
+            throw new \Exception("Recalculating Jan invoice corrupted final_amount or status: " . json_encode($janRecalc));
+        }
+
+        // 4. Generate Mar 2025 bill -> previous_balance must equal Feb's final_amount (no double-counting Jan)
+        $mar = $billingService->generateOrUpdateInvoice(1, $custId, 2025, 3);
+        $marId = (int)$mar['invoice_id'];
+        if (abs((float)$mar['previous_balance'] - (float)$febRow['final_amount']) > 0.01) {
+            throw new \Exception("Mar previous_balance ({$mar['previous_balance']}) should equal Feb final_amount ({$febRow['final_amount']})");
+        }
+
+        // 5. Pay Feb's combined bill in full -> settles both Jan & Feb and zeroes Mar previous_balance
+        $db->execute(
+            "INSERT INTO payments (tenant_id, customer_id, invoice_id, amount, payment_date, payment_method) VALUES (1, ?, ?, ?, '2025-03-03', 'upi')",
+            [$custId, $febId, (float)$febRow['final_amount']]
+        );
+        $febPayId = (int)$db->lastInsertId();
+        $billingService->reconcileCustomerInvoices(1, $custId);
+
+        $janAfterFebPay = $billingService->getInvoicePaymentSummary(1, $janId);
+        $marAfterFebPay = $db->fetchOne("SELECT previous_balance FROM invoices WHERE id = ?", [$marId]);
+        if ($janAfterFebPay['payment_status'] !== 'paid' || $janAfterFebPay['balance_due'] > 0.01) {
+            throw new \Exception("Jan invoice should be marked paid after Feb combined bill was paid: " . json_encode($janAfterFebPay));
+        }
+        if ((float)$marAfterFebPay['previous_balance'] > 0.01) {
+            throw new \Exception("Mar previous_balance should become 0 after Feb paid, got {$marAfterFebPay['previous_balance']}");
+        }
+
+        // 6. Void Feb payment -> Jan returns to partial and Mar previous_balance restores
+        $db->execute("DELETE FROM payments WHERE id = ?", [$febPayId]);
+        $billingService->reconcileCustomerInvoices(1, $custId);
+
+        $janAfterVoid = $billingService->getInvoicePaymentSummary(1, $janId);
+        $marAfterVoid = $db->fetchOne("SELECT previous_balance FROM invoices WHERE id = ?", [$marId]);
+        if ($janAfterVoid['payment_status'] !== 'partial' || abs((float)$marAfterVoid['previous_balance'] - (float)$febRow['final_amount']) > 0.01) {
+            throw new \Exception("Voiding Feb payment failed to restore Jan partial / Mar previous_balance");
+        }
+    } finally {
+        $db->execute("DELETE FROM payments WHERE customer_id = ?", [$custId]);
+        $db->execute("DELETE FROM invoices WHERE customer_id = ?", [$custId]);
+        $db->execute("DELETE FROM daily_deliveries WHERE customer_id = ?", [$custId]);
+        $db->execute("DELETE FROM customer_subscriptions WHERE customer_id = ?", [$custId]);
+        $db->execute("DELETE FROM customers WHERE id = ?", [$custId]);
+    }
+}, $passed, $failed);
+
 echo "\n========================================================\n";
 echo "   TEST RESULTS: {$passed} PASSED, {$failed} FAILED\n";
 echo "========================================================\n";

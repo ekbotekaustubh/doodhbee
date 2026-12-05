@@ -212,46 +212,86 @@ final class BillingService
             $taxAmount = round($taxableBase * ($taxRate / 100), 2);
         }
 
-        // 4. Previous Balance & Payments Received
-        // Previous balance from last month unpaid invoice
-        $prevMonthDate = (new \DateTime("{$year}-{$month}-01"))->modify('-1 month');
-        $prevYear = (int)$prevMonthDate->format('Y');
-        $prevMonth = (int)$prevMonthDate->format('m');
-
-        $prevInvoice = $this->db->fetchOne(
-            "SELECT final_amount, payment_status, id FROM invoices 
-             WHERE tenant_id = ? AND customer_id = ? AND billing_year = ? AND billing_month = ?",
-            [$tenantId, $customerId, $prevYear, $prevMonth]
+        // 4. Previous Balance & Unallocated Advance Credits
+        $periodKey = ($year * 12) + $month;
+        $priorInvoices = $this->db->fetchAll(
+            "SELECT id, billing_year, billing_month, milk_subtotal, additional_charges_total, tax_amount
+             FROM invoices
+             WHERE tenant_id = ? AND customer_id = ? AND ((billing_year * 12) + billing_month) < ?
+             ORDER BY billing_year ASC, billing_month ASC",
+            [$tenantId, $customerId, $periodKey]
         );
 
-        $previousBalance = 0.0;
-        if ($prevInvoice && in_array($prevInvoice['payment_status'], ['unpaid', 'partial'])) {
-            // Find payments made towards prev invoice
-            $prevPaid = (float)$this->db->fetchValue(
-                "SELECT COALESCE(SUM(amount), 0) FROM payments WHERE tenant_id = ? AND invoice_id = ?",
-                [$tenantId, $prevInvoice['id']]
-            );
-            $previousBalance = max(0.0, round((float)$prevInvoice['final_amount'] - $prevPaid, 2));
+        $priorNewCharges = 0.0;
+        $priorInvoiceIds = [];
+        foreach ($priorInvoices as $pi) {
+            $priorNewCharges += (float)$pi['milk_subtotal'] + (float)$pi['additional_charges_total'] + (float)$pi['tax_amount'];
+            $priorInvoiceIds[] = (int)$pi['id'];
         }
 
-        // Payments received for current month/cycle
-        $paymentsReceived = (float)$this->db->fetchValue(
-            "SELECT COALESCE(SUM(amount), 0) FROM payments 
-             WHERE tenant_id = ? AND customer_id = ? AND payment_date BETWEEN ? AND ?",
-            [$tenantId, $customerId, $startDate, $endDate]
+        $priorLinkedPayments = 0.0;
+        if (!empty($priorInvoiceIds)) {
+            $placeholders = implode(',', array_fill(0, count($priorInvoiceIds), '?'));
+            $priorLinkedPayments = (float)$this->db->fetchValue(
+                "SELECT COALESCE(SUM(amount), 0) FROM payments WHERE tenant_id = ? AND invoice_id IN ({$placeholders})",
+                array_merge([$tenantId], $priorInvoiceIds)
+            );
+        }
+
+        $priorUnallocatedPayments = (float)$this->db->fetchValue(
+            "SELECT COALESCE(SUM(amount), 0) FROM payments
+             WHERE tenant_id = ? AND customer_id = ? AND invoice_id IS NULL AND payment_date < ?",
+            [$tenantId, $customerId, $startDate]
         );
 
-        // Total Payable = Base Subtotal + Additional Charges + Tax Amount + Previous Balance - Payments Received
+        $netPriorBalance = round($priorNewCharges - $priorLinkedPayments - $priorUnallocatedPayments, 2);
+        $previousBalance = $netPriorBalance > 0 ? $netPriorBalance : 0.0;
+        $priorAdvanceCredit = $netPriorBalance < 0 ? abs($netPriorBalance) : 0.0;
+
+        // Unallocated payments received during current cycle (invoice-linked payments are tracked against final_amount directly)
+        $currentUnallocatedPayments = (float)$this->db->fetchValue(
+            "SELECT COALESCE(SUM(amount), 0) FROM payments
+             WHERE tenant_id = ? AND customer_id = ? AND invoice_id IS NULL AND payment_date BETWEEN ? AND ?",
+            [$tenantId, $customerId, $startDate, $endDate]
+        );
+        $paymentsReceived = round($priorAdvanceCredit + $currentUnallocatedPayments, 2);
+
+        // Total Payable = Base Subtotal + Additional Charges + Tax Amount + Previous Balance - Unallocated Advances
         $totalPayable = round($milkSubtotal + $additionalChargesTotal + $taxAmount + $previousBalance - $paymentsReceived, 2);
         if ($totalPayable < 0) {
             $totalPayable = 0.00;
         }
 
+        // Check existing invoice-linked payments (and any payments on later invoices covering carried-forward dues)
+        $existingInvoiceId = (int)$this->db->fetchValue(
+            "SELECT id FROM invoices WHERE tenant_id = ? AND customer_id = ? AND billing_year = ? AND billing_month = ?",
+            [$tenantId, $customerId, $year, $month]
+        );
+
+        $directPaid = 0.0;
+        if ($existingInvoiceId > 0) {
+            $directPaid = (float)$this->db->fetchValue(
+                "SELECT COALESCE(SUM(amount), 0) FROM payments WHERE tenant_id = ? AND invoice_id = ?",
+                [$tenantId, $existingInvoiceId]
+            );
+        }
+
+        $laterPaid = (float)$this->db->fetchValue(
+            "SELECT COALESCE(SUM(p.amount), 0)
+             FROM payments p
+             JOIN invoices i ON i.id = p.invoice_id
+             WHERE p.tenant_id = ? AND p.customer_id = ? AND ((i.billing_year * 12) + i.billing_month) > ?",
+            [$tenantId, $customerId, $periodKey]
+        );
+
+        $effectivePaid = min($totalPayable, round($directPaid + $laterPaid, 2));
+        $balanceDue = max(0.0, round($totalPayable - $effectivePaid, 2));
+
         // Determine payment status
         $paymentStatus = 'unpaid';
-        if ($paymentsReceived >= ($milkSubtotal + $additionalChargesTotal + $taxAmount + $previousBalance)) {
+        if ($totalPayable <= 0.009 || $effectivePaid >= $totalPayable - 0.009) {
             $paymentStatus = 'paid';
-        } elseif ($paymentsReceived > 0) {
+        } elseif ($effectivePaid > 0.009) {
             $paymentStatus = 'partial';
         }
 
@@ -290,6 +330,8 @@ final class BillingService
             'previous_balance' => $previousBalance,
             'payments_received' => $paymentsReceived,
             'final_amount' => $totalPayable,
+            'paid_amount' => $effectivePaid,
+            'balance_due' => $balanceDue,
             'payment_status' => $paymentStatus,
             'itemized_deliveries' => $itemizedDeliveries,
             'calendar_matrix' => $matrixData['matrix'],
@@ -340,6 +382,9 @@ final class BillingService
             [$tenantId, $customerId, $year, $month]
         );
 
+        // Keep prior/subsequent invoices reconciled whenever any invoice is generated or recalculated
+        $this->reconcileCustomerInvoices($tenantId, $customerId);
+
         $bill['invoice_id'] = $invoiceId;
         return $bill;
     }
@@ -357,5 +402,322 @@ final class BillingService
         }
 
         return $results;
+    }
+
+    /**
+     * Reconcile previous_balance, final_amount, and payment_status across all invoices
+     * of a customer in chronological order so partial payments, unpaid carry-forwards,
+     * and payment deletions remain consistent across all billing periods.
+     */
+    public function reconcileCustomerInvoices(int $tenantId, int $customerId): void
+    {
+        $invoices = $this->db->fetchAll(
+            "SELECT id, billing_year, billing_month, milk_subtotal, additional_charges_total,
+                    tax_amount, previous_balance, final_amount, payment_status, breakdown_json
+             FROM invoices
+             WHERE tenant_id = ? AND customer_id = ?
+             ORDER BY billing_year ASC, billing_month ASC",
+            [$tenantId, $customerId]
+        );
+
+        if (empty($invoices)) {
+            return;
+        }
+
+        $payments = $this->db->fetchAll(
+            "SELECT id, invoice_id, amount, payment_date
+             FROM payments
+             WHERE tenant_id = ? AND customer_id = ?",
+            [$tenantId, $customerId]
+        );
+
+        $directPaidByInvoice = [];
+        $unallocatedPayments = [];
+        foreach ($payments as $p) {
+            $invId = (int)($p['invoice_id'] ?? 0);
+            $amt = (float)$p['amount'];
+            if ($invId > 0) {
+                $directPaidByInvoice[$invId] = ($directPaidByInvoice[$invId] ?? 0.0) + $amt;
+            } else {
+                $unallocatedPayments[] = [
+                    'amount' => $amt,
+                    'payment_date' => (string)$p['payment_date'],
+                ];
+            }
+        }
+
+        $computed = [];
+        $cumNewCharges = 0.0;
+        $cumDirectPaid = 0.0;
+
+        foreach ($invoices as $idx => $inv) {
+            $invId = (int)$inv['id'];
+            $y = (int)$inv['billing_year'];
+            $m = (int)$inv['billing_month'];
+            $daysInMonth = (int)cal_days_in_month(CAL_GREGORIAN, $m, $y);
+            $startDate = sprintf('%04d-%02d-01', $y, $m);
+            $endDate = sprintf('%04d-%02d-%02d', $y, $m, $daysInMonth);
+
+            $priorUnalloc = 0.0;
+            $curUnalloc = 0.0;
+            foreach ($unallocatedPayments as $up) {
+                if ($up['payment_date'] < $startDate) {
+                    $priorUnalloc += $up['amount'];
+                } elseif ($up['payment_date'] <= $endDate) {
+                    $curUnalloc += $up['amount'];
+                }
+            }
+
+            $netPrior = round($cumNewCharges - $cumDirectPaid - $priorUnalloc, 2);
+            $prevBal = $netPrior > 0 ? $netPrior : 0.0;
+            $priorAdvance = $netPrior < 0 ? abs($netPrior) : 0.0;
+            $paymentsReceived = round($priorAdvance + $curUnalloc, 2);
+
+            $newCharges = round(
+                (float)$inv['milk_subtotal'] + (float)$inv['additional_charges_total'] + (float)$inv['tax_amount'],
+                2
+            );
+            $finalAmount = max(0.0, round($newCharges + $prevBal - $paymentsReceived, 2));
+
+            $computed[$idx] = [
+                'row' => $inv,
+                'id' => $invId,
+                'previous_balance' => $prevBal,
+                'payments_received' => $paymentsReceived,
+                'final_amount' => $finalAmount,
+                'direct_paid' => round($directPaidByInvoice[$invId] ?? 0.0, 2),
+            ];
+
+            $cumNewCharges += $newCharges;
+            $cumDirectPaid += ($directPaidByInvoice[$invId] ?? 0.0);
+        }
+
+        $count = count($computed);
+        for ($i = 0; $i < $count; $i++) {
+            $item = $computed[$i];
+            $laterPaid = 0.0;
+            for ($j = $i + 1; $j < $count; $j++) {
+                $laterPaid += $computed[$j]['direct_paid'];
+            }
+
+            $finalAmt = $item['final_amount'];
+            $effectivePaid = min($finalAmt, round($item['direct_paid'] + $laterPaid, 2));
+            $balanceDue = max(0.0, round($finalAmt - $effectivePaid, 2));
+
+            $newStatus = 'unpaid';
+            if ($finalAmt <= 0.009 || $effectivePaid >= $finalAmt - 0.009) {
+                $newStatus = 'paid';
+            } elseif ($effectivePaid > 0.009) {
+                $newStatus = 'partial';
+            }
+
+            $row = $item['row'];
+            $changed = abs((float)$row['previous_balance'] - $item['previous_balance']) > 0.009
+                || abs((float)$row['final_amount'] - $finalAmt) > 0.009
+                || $row['payment_status'] !== $newStatus;
+
+            if ($changed) {
+                $breakdownJson = $row['breakdown_json'] ?? null;
+                if (!empty($breakdownJson)) {
+                    $decoded = json_decode((string)$breakdownJson, true);
+                    if (is_array($decoded)) {
+                        $decoded['previous_balance'] = $item['previous_balance'];
+                        $decoded['payments_received'] = $item['payments_received'];
+                        $decoded['final_amount'] = $finalAmt;
+                        $decoded['paid_amount'] = $effectivePaid;
+                        $decoded['balance_due'] = $balanceDue;
+                        $decoded['payment_status'] = $newStatus;
+                        $breakdownJson = json_encode($decoded, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+                    }
+                }
+
+                $this->db->execute(
+                    "UPDATE invoices
+                     SET previous_balance = ?, final_amount = ?, payment_status = ?, breakdown_json = ?
+                     WHERE id = ? AND tenant_id = ?",
+                    [
+                        $item['previous_balance'],
+                        $finalAmt,
+                        $newStatus,
+                        $breakdownJson,
+                        $item['id'],
+                        $tenantId,
+                    ]
+                );
+            }
+        }
+    }
+
+    /**
+     * Compute live payment summary for a specific invoice, accounting for direct payments
+     * and any carried-forward dues already paid on subsequent invoices.
+     *
+     * @return array{final_amount: float, direct_paid: float, carried_covered: float, paid_amount: float, balance_due: float, payment_status: string}
+     */
+    public function getInvoicePaymentSummary(int $tenantId, int $invoiceId): array
+    {
+        $invoice = $this->db->fetchOne(
+            "SELECT id, customer_id, billing_year, billing_month, final_amount, payment_status
+             FROM invoices WHERE id = ? AND tenant_id = ?",
+            [$invoiceId, $tenantId]
+        );
+        if (!$invoice) {
+            return [
+                'final_amount' => 0.0,
+                'direct_paid' => 0.0,
+                'carried_covered' => 0.0,
+                'paid_amount' => 0.0,
+                'balance_due' => 0.0,
+                'payment_status' => 'unpaid',
+            ];
+        }
+
+        $finalAmt = (float)$invoice['final_amount'];
+        $periodKey = ((int)$invoice['billing_year'] * 12) + (int)$invoice['billing_month'];
+
+        $directPaid = (float)$this->db->fetchValue(
+            "SELECT COALESCE(SUM(amount), 0) FROM payments WHERE tenant_id = ? AND invoice_id = ?",
+            [$tenantId, $invoiceId]
+        );
+
+        $laterPaid = (float)$this->db->fetchValue(
+            "SELECT COALESCE(SUM(p.amount), 0)
+             FROM payments p
+             JOIN invoices i ON i.id = p.invoice_id
+             WHERE p.tenant_id = ? AND p.customer_id = ? AND ((i.billing_year * 12) + i.billing_month) > ?",
+            [$tenantId, (int)$invoice['customer_id'], $periodKey]
+        );
+
+        $effectivePaid = min($finalAmt, round($directPaid + $laterPaid, 2));
+        $carriedCovered = max(0.0, round($effectivePaid - $directPaid, 2));
+        $balanceDue = max(0.0, round($finalAmt - $effectivePaid, 2));
+
+        $status = 'unpaid';
+        if ($finalAmt <= 0.009 || $effectivePaid >= $finalAmt - 0.009) {
+            $status = 'paid';
+        } elseif ($effectivePaid > 0.009) {
+            $status = 'partial';
+        }
+
+        return [
+            'final_amount' => round($finalAmt, 2),
+            'direct_paid' => round($directPaid, 2),
+            'carried_covered' => $carriedCovered,
+            'paid_amount' => $effectivePaid,
+            'balance_due' => $balanceDue,
+            'payment_status' => $status,
+        ];
+    }
+
+    /**
+     * Compute batch payment summaries for a list of invoice IDs of a tenant.
+     *
+     * @param int[] $invoiceIds
+     * @return array<int, array{final_amount: float, direct_paid: float, carried_covered: float, paid_amount: float, balance_due: float, payment_status: string}>
+     */
+    public function getInvoicePaymentSummariesBatch(int $tenantId, array $invoiceIds): array
+    {
+        if (empty($invoiceIds)) {
+            return [];
+        }
+
+        $placeholders = implode(',', array_fill(0, count($invoiceIds), '?'));
+        $targetInvoices = $this->db->fetchAll(
+            "SELECT id, customer_id, billing_year, billing_month, final_amount, payment_status
+             FROM invoices WHERE tenant_id = ? AND id IN ({$placeholders})",
+            array_merge([$tenantId], $invoiceIds)
+        );
+
+        $customerIds = array_values(array_unique(array_map(fn($r) => (int)$r['customer_id'], $targetInvoices)));
+        if (empty($customerIds)) {
+            return [];
+        }
+
+        $custPlaceholders = implode(',', array_fill(0, count($customerIds), '?'));
+        $allCustInvoices = $this->db->fetchAll(
+            "SELECT id, customer_id, billing_year, billing_month, final_amount
+             FROM invoices WHERE tenant_id = ? AND customer_id IN ({$custPlaceholders})
+             ORDER BY billing_year ASC, billing_month ASC",
+            array_merge([$tenantId], $customerIds)
+        );
+
+        $paidRows = $this->db->fetchAll(
+            "SELECT invoice_id, COALESCE(SUM(amount), 0) AS total_paid
+             FROM payments
+             WHERE tenant_id = ? AND customer_id IN ({$custPlaceholders}) AND invoice_id IS NOT NULL
+             GROUP BY invoice_id",
+            array_merge([$tenantId], $customerIds)
+        );
+
+        $directPaidMap = [];
+        foreach ($paidRows as $pr) {
+            $directPaidMap[(int)$pr['invoice_id']] = (float)$pr['total_paid'];
+        }
+
+        $byCustomer = [];
+        foreach ($allCustInvoices as $ci) {
+            $byCustomer[(int)$ci['customer_id']][] = $ci;
+        }
+
+        $summaries = [];
+        foreach ($byCustomer as $custInvs) {
+            $cnt = count($custInvs);
+            for ($i = 0; $i < $cnt; $i++) {
+                $invId = (int)$custInvs[$i]['id'];
+                $finalAmt = (float)$custInvs[$i]['final_amount'];
+                $directPaid = round($directPaidMap[$invId] ?? 0.0, 2);
+                $laterPaid = 0.0;
+                for ($j = $i + 1; $j < $cnt; $j++) {
+                    $laterPaid += ($directPaidMap[(int)$custInvs[$j]['id']] ?? 0.0);
+                }
+
+                $effectivePaid = min($finalAmt, round($directPaid + $laterPaid, 2));
+                $carriedCovered = max(0.0, round($effectivePaid - $directPaid, 2));
+                $balanceDue = max(0.0, round($finalAmt - $effectivePaid, 2));
+
+                $status = 'unpaid';
+                if ($finalAmt <= 0.009 || $effectivePaid >= $finalAmt - 0.009) {
+                    $status = 'paid';
+                } elseif ($effectivePaid > 0.009) {
+                    $status = 'partial';
+                }
+
+                $summaries[$invId] = [
+                    'final_amount' => round($finalAmt, 2),
+                    'direct_paid' => $directPaid,
+                    'carried_covered' => $carriedCovered,
+                    'paid_amount' => $effectivePaid,
+                    'balance_due' => $balanceDue,
+                    'payment_status' => $status,
+                ];
+            }
+        }
+
+        return $summaries;
+    }
+
+    /**
+     * Compute a customer's overall unpaid balance across all invoices and payments.
+     */
+    public function getCustomerBalanceSummary(int $tenantId, int $customerId): array
+    {
+        $totalBilledCharges = (float)$this->db->fetchValue(
+            "SELECT COALESCE(SUM(milk_subtotal + additional_charges_total + tax_amount), 0)
+             FROM invoices WHERE tenant_id = ? AND customer_id = ?",
+            [$tenantId, $customerId]
+        );
+        $totalPaid = (float)$this->db->fetchValue(
+            "SELECT COALESCE(SUM(amount), 0)
+             FROM payments WHERE tenant_id = ? AND customer_id = ?",
+            [$tenantId, $customerId]
+        );
+
+        $balanceDue = max(0.0, round($totalBilledCharges - $totalPaid, 2));
+
+        return [
+            'total_billed' => round($totalBilledCharges, 2),
+            'total_paid' => round($totalPaid, 2),
+            'balance_due' => $balanceDue,
+        ];
     }
 }

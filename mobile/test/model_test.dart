@@ -304,4 +304,67 @@ void main() {
       expect(ApiConstants.customerMonthDeliveries(42), '/customers/42/month-deliveries');
     });
   });
+
+  group('String-encoded MySQL Numeric Parsing Tests', () {
+    test('Parses string-encoded DECIMAL and SUM fields safely without TypeError', () {
+      final prod = Product.fromJson({
+        'id': '1',
+        'name': 'Cow Milk',
+        'code': 'cow',
+        'unit': 'L',
+        'default_rate': '65.00',
+        'sort_order': '1',
+        'is_active': '1',
+      });
+      expect(prod.id, 1);
+      expect(prod.defaultRate, 65.0);
+      expect(prod.isActive, true);
+
+      final charge = AdditionalCharge.fromJson({
+        'id': '3',
+        'charge_name': 'Bottle Fee',
+        'charge_type': 'flat_monthly',
+        'amount': '50.00',
+        'is_taxable': '1',
+        'is_active': '1',
+      });
+      expect(charge.id, 3);
+      expect(charge.amount, 50.0);
+      expect(charge.isTaxable, true);
+
+      final route = DeliveryRoute.fromJson({
+        'id': '2',
+        'tenant_id': '1',
+        'name': 'North Route',
+        'sort_order': '2',
+        'is_active': '1',
+        'customer_count': '5',
+        'active_customer_count': '4',
+      });
+      expect(route.id, 2);
+      expect(route.customerCount, 5);
+      expect(route.activeCustomerCount, 4);
+
+      final invoice = Invoice.fromJson({
+        'id': '9',
+        'customer_id': '4',
+        'customer_name': 'Aarav',
+        'billing_month': '12',
+        'billing_year': '2026',
+        'total_units': '30.50',
+        'milk_subtotal': '1950.00',
+        'tax_amount': '97.50',
+        'additional_charges_total': '50.00',
+        'previous_balance': '200.00',
+        'final_amount': '2297.50',
+        'paid_amount': '500.00',
+        'balance_due': '1797.50',
+        'payment_status': 'partial',
+      });
+      expect(invoice.id, 9);
+      expect(invoice.isPartial, true);
+      expect(invoice.previousBalance, 200.0);
+      expect(invoice.balanceDue, 1797.5);
+    });
+  });
 }

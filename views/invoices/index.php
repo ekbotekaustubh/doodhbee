@@ -81,7 +81,7 @@ foreach ($invoices as $inv) {
         </div>
         <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm text-center">
             <div class="text-[10px] font-bold uppercase text-amber-700">Outstanding Dues</div>
-            <div class="text-xl font-black text-amber-700"><?= formatMoney(max(0, $totalBilled - $totalPaid)) ?></div>
+            <div class="text-xl font-black text-amber-700"><?= formatMoney($totalOutstanding ?? max(0, $totalBilled - $totalPaid)) ?></div>
         </div>
         <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm text-center">
             <div class="text-[10px] font-bold uppercase text-purple-700">Bills Generated</div>
@@ -185,13 +185,34 @@ foreach ($invoices as $inv) {
                     </div>
 
                     <!-- Final Amount & Actions -->
+                    <?php
+                    $invPaidAmt = (float)($inv['paid_amount'] ?? ($inv['payment_status'] === 'paid' ? $inv['final_amount'] : 0.0));
+                    $invBalanceDue = (float)($inv['balance_due'] ?? max(0.0, (float)$inv['final_amount'] - $invPaidAmt));
+                    ?>
                     <div class="flex items-center gap-3 self-end md:self-center">
                         <div class="text-right mr-2">
-                            <div class="text-xs text-slate-400 font-semibold uppercase">Total Payable</div>
-                            <div class="text-xl font-black text-slate-900"><?= formatMoney($inv['final_amount']) ?></div>
+                            <div class="text-xs text-slate-400 font-semibold uppercase">
+                                <?= $inv['payment_status'] === 'partial' ? 'Balance Due' : 'Total Payable' ?>
+                            </div>
+                            <div class="text-xl font-black <?= $invBalanceDue > 0 ? 'text-slate-900' : 'text-emerald-700' ?>">
+                                <?= formatMoney($inv['payment_status'] === 'partial' ? $invBalanceDue : $inv['final_amount']) ?>
+                            </div>
+                            <?php if ($inv['payment_status'] === 'partial'): ?>
+                                <div class="text-[10px] font-bold text-sky-700">
+                                    Paid <?= formatMoney($invPaidAmt) ?> / <?= formatMoney($inv['final_amount']) ?>
+                                </div>
+                            <?php endif; ?>
                         </div>
 
                         <div class="flex items-center gap-1.5 flex-wrap">
+                            <?php if ($invBalanceDue > 0.009): ?>
+                                <button type="button"
+                                    @click="openQuickPay(<?= (int)$inv['id'] ?>, <?= (int)$inv['customer_id'] ?>, '<?= e(addslashes((string)$inv['customer_name'])) ?>', <?= (float)$inv['final_amount'] ?>, <?= $invPaidAmt ?>, <?= $invBalanceDue ?>)"
+                                    class="tap-target px-2.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-black transition shadow-sm"
+                                    title="Record Partial or Full Payment">
+                                    💰 Pay
+                                </button>
+                            <?php endif; ?>
                             <!-- Direct 1-Click WhatsApp PDF Send (Cron/Meta Engine) -->
                             <form method="POST" action="<?= url("/invoices/{$inv['id']}/whatsapp-send") ?>" class="inline" x-data="{ sending: false }" @submit="sending = true">
                                 <?= \App\Core\Auth::csrfField() ?>
@@ -339,6 +360,78 @@ foreach ($invoices as $inv) {
             </div>
         </div>
     </div>
+
+    <!-- Quick Record Payment Modal (Partial / Full) -->
+    <div x-show="showQuickPayModal" class="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm" x-cloak>
+        <div class="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 relative text-left" @click.away="showQuickPayModal = false">
+            <div class="flex items-center justify-between pb-3 mb-4 border-b border-slate-100">
+                <div>
+                    <h3 class="text-lg font-black text-slate-900">Record Customer Payment</h3>
+                    <p class="text-xs text-slate-500" x-text="quickPay.customerName"></p>
+                </div>
+                <button type="button" @click="showQuickPayModal = false" class="text-slate-400 hover:text-slate-700 font-bold">✕</button>
+            </div>
+
+            <div class="bg-slate-50 rounded-2xl p-3.5 border border-slate-200 mb-4 text-xs space-y-1">
+                <div class="flex justify-between">
+                    <span class="text-slate-500">Total Bill:</span>
+                    <span class="font-bold text-slate-900" x-text="formatCurrency(quickPay.finalAmount)"></span>
+                </div>
+                <div class="flex justify-between">
+                    <span class="text-slate-500">Already Paid:</span>
+                    <span class="font-bold text-emerald-700" x-text="formatCurrency(quickPay.paidAmount)"></span>
+                </div>
+                <div class="flex justify-between border-t border-slate-200 pt-1 text-sm">
+                    <span class="font-black text-slate-800">Remaining Due:</span>
+                    <span class="font-black text-rose-700" x-text="formatCurrency(quickPay.balanceDue)"></span>
+                </div>
+            </div>
+
+            <form method="POST" :action="'<?= url('/invoices') ?>/' + quickPay.invoiceId + '/payment'" class="space-y-4">
+                <?= \App\Core\Auth::csrfField() ?>
+                <input type="hidden" name="customer_id" :value="quickPay.customerId">
+                <input type="hidden" name="redirect_to" value="list">
+                <input type="hidden" name="year" value="<?= $year ?>">
+                <input type="hidden" name="month" value="<?= $month ?>">
+
+                <div>
+                    <div class="flex items-center justify-between mb-1">
+                        <label class="block text-xs font-black uppercase text-slate-700">Payment Amount (₹) *</label>
+                        <div class="flex items-center gap-1.5">
+                            <button type="button" @click="quickPay.amount = quickPay.balanceDue.toFixed(2)" class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">Full Due</button>
+                            <button type="button" @click="quickPay.amount = (quickPay.balanceDue / 2).toFixed(2)" class="px-2 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px] font-bold">50% Partial</button>
+                        </div>
+                    </div>
+                    <input type="number" step="0.01" min="0.01" :max="quickPay.balanceDue.toFixed(2)" name="amount" x-model="quickPay.amount" required class="w-full text-base font-black px-3.5 py-2.5 border-2 border-emerald-400 rounded-xl focus:ring-2 focus:ring-emerald-500">
+                </div>
+
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-xs font-black uppercase text-slate-700 mb-1">Date *</label>
+                        <input type="date" name="payment_date" required value="<?= date('Y-m-d') ?>" class="w-full text-xs font-bold px-3 py-2 border border-slate-300 rounded-xl">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-black uppercase text-slate-700 mb-1">Method *</label>
+                        <select name="payment_method" class="w-full text-xs font-bold px-3 py-2 border border-slate-300 rounded-xl bg-slate-50">
+                            <option value="cash">Cash in Hand</option>
+                            <option value="upi">UPI / QR</option>
+                            <option value="bank_transfer">Bank Transfer</option>
+                            <option value="cheque">Cheque</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-black uppercase text-slate-700 mb-1">Reference / Notes</label>
+                    <input type="text" name="notes" placeholder="e.g. Partial payment collected" class="w-full text-xs px-3.5 py-2 border border-slate-300 rounded-xl">
+                </div>
+
+                <button type="submit" class="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-black text-sm shadow-md transition">
+                    ✓ Confirm & Save Payment
+                </button>
+            </form>
+        </div>
+    </div>
 </div>
 
 <script>
@@ -347,9 +440,32 @@ function invoiceBatchApp(invoicesMap) {
         invoices: invoicesMap || {},
         selectedIds: [],
         showRunnerModal: false,
+        showQuickPayModal: false,
+        quickPay: {
+            invoiceId: 0,
+            customerId: 0,
+            customerName: '',
+            finalAmount: 0,
+            paidAmount: 0,
+            balanceDue: 0,
+            amount: '0.00'
+        },
         runnerIndex: 0,
         runnerList: [],
         runnerDone: false,
+
+        openQuickPay(invoiceId, customerId, customerName, finalAmount, paidAmount, balanceDue) {
+            this.quickPay = {
+                invoiceId: invoiceId,
+                customerId: customerId,
+                customerName: customerName,
+                finalAmount: finalAmount,
+                paidAmount: paidAmount,
+                balanceDue: balanceDue,
+                amount: parseFloat(balanceDue || 0).toFixed(2)
+            };
+            this.showQuickPayModal = true;
+        },
 
         isAllSelected() {
             const keys = Object.keys(this.invoices);

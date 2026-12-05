@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../core/api/api_client.dart';
 import '../core/constants/api_constants.dart';
+import '../core/utils/json_parsers.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -60,32 +61,42 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
       _errorMessage = null;
     });
 
-    final res = await _api.get(ApiConstants.settings);
+    try {
+      final res = await _api.get(ApiConstants.settings);
+      if (!mounted) return;
 
-    if (res.success && res.data != null) {
-      final profile = res.data['profile'] ?? {};
-      final settings = res.data['settings'] ?? {};
+      if (res.success && res.data is Map) {
+        final data = Map<String, dynamic>.from(res.data as Map);
+        final profile = data['profile'] is Map ? Map<String, dynamic>.from(data['profile'] as Map) : <String, dynamic>{};
+        final settings = data['settings'] is Map ? Map<String, dynamic>.from(data['settings'] as Map) : <String, dynamic>{};
 
-      setState(() {
-        _businessNameCtrl.text = profile['business_name'] ?? '';
-        _ownerNameCtrl.text = profile['owner_name'] ?? '';
-        _phoneCtrl.text = profile['phone'] ?? '';
-        _emailCtrl.text = profile['email'] ?? '';
-        _invoiceFooterCtrl.text = settings['invoice_footer_note'] ?? '';
+        setState(() {
+          _businessNameCtrl.text = profile['business_name']?.toString() ?? '';
+          _ownerNameCtrl.text = profile['owner_name']?.toString() ?? '';
+          _phoneCtrl.text = profile['phone']?.toString() ?? '';
+          _emailCtrl.text = profile['email']?.toString() ?? '';
+          _invoiceFooterCtrl.text = settings['invoice_footer_note']?.toString() ?? '';
 
-        _taxEnabled = (settings['tax_enabled'] == 1 || settings['tax_enabled'] == true);
-        _taxLabelCtrl.text = settings['tax_label'] ?? 'GST';
-        _taxPercentageCtrl.text = ((settings['tax_percentage'] as num?)?.toDouble() ?? 5.0).toString();
-        _taxNumberCtrl.text = settings['tax_number'] ?? '';
+          _taxEnabled = parseBool(settings['tax_enabled']);
+          _taxLabelCtrl.text = settings['tax_label']?.toString() ?? 'GST';
+          _taxPercentageCtrl.text = parseDouble(settings['tax_percentage'], 5.0).toString();
+          _taxNumberCtrl.text = settings['tax_number']?.toString() ?? '';
 
-        _upiIdCtrl.text = settings['upi_id'] ?? '';
-        _isLoading = false;
-      });
-    } else {
-      setState(() {
-        _errorMessage = res.error ?? 'Failed to load settings';
-        _isLoading = false;
-      });
+          _upiIdCtrl.text = settings['upi_id']?.toString() ?? '';
+        });
+      } else {
+        setState(() {
+          _errorMessage = res.error ?? 'Failed to load settings';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorMessage = 'Failed to parse settings: $e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 

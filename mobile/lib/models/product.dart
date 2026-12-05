@@ -1,3 +1,5 @@
+import '../core/utils/json_parsers.dart';
+
 class Product {
   final int id;
   final String name;
@@ -19,13 +21,13 @@ class Product {
 
   factory Product.fromJson(Map<String, dynamic> json) {
     return Product(
-      id: json['id'] is int ? json['id'] : int.tryParse(json['id'].toString()) ?? 0,
-      name: json['name'] ?? '',
-      code: json['code'] ?? '',
-      unit: json['unit'] ?? 'L',
-      defaultRate: (json['default_rate'] as num?)?.toDouble() ?? 0.0,
-      sortOrder: (json['sort_order'] as num?)?.toInt() ?? 0,
-      isActive: json['is_active'] == 1 || json['is_active'] == true,
+      id: parseInt(json['id']),
+      name: json['name']?.toString() ?? '',
+      code: json['code']?.toString() ?? '',
+      unit: json['unit']?.toString() ?? 'L',
+      defaultRate: parseDouble(json['default_rate']),
+      sortOrder: parseInt(json['sort_order']),
+      isActive: parseBool(json['is_active']),
     );
   }
 

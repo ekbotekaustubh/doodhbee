@@ -6,6 +6,8 @@
 $isPdf = !empty($isPdf);
 $format = $format ?? '80mm'; // '80mm' or '58mm'
 $widthPx = $format === '58mm' ? 190 : 260;
+$paidAmount = (float)($summary['paid_amount'] ?? $invoice['paid_amount'] ?? 0.0);
+$balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?? $invoice['balance_due'] ?? max(0.0, round((float)$invoice['final_amount'] - $paidAmount, 2)));
 ?>
 <?php if ($isPdf): ?>
 <!DOCTYPE html>
@@ -199,26 +201,40 @@ $widthPx = $format === '58mm' ? 190 : 260;
     <!-- Total Payable -->
     <div class="py-2" style="border-bottom: 2px solid #000000;">
         <table>
-            <tr class="font-bold" style="font-size: 11px;">
-                <td>TOTAL DUE:</td>
-                <td class="text-right" style="font-size: 13px;"><?= formatMoney($invoice['final_amount']) ?></td>
+            <tr class="font-bold" style="font-size: 10.5px;">
+                <td>TOTAL BILLED:</td>
+                <td class="text-right"><?= formatMoney($invoice['final_amount']) ?></td>
             </tr>
+            <?php if ($paidAmount > 0): ?>
+                <tr style="font-size: 9px;">
+                    <td>PAID SO FAR:</td>
+                    <td class="text-right">-<?= formatMoney($paidAmount) ?></td>
+                </tr>
+                <tr class="font-bold" style="font-size: 11px;">
+                    <td>BALANCE DUE:</td>
+                    <td class="text-right" style="font-size: 13px;"><?= formatMoney($balanceDue) ?></td>
+                </tr>
+            <?php endif; ?>
         </table>
     </div>
 
     <!-- QR Code & Footer -->
     <div class="text-center py-2">
-        <div class="font-bold" style="font-size: 8.5px; margin-bottom: 4px;">SCAN & PAY VIA UPI</div>
-        <div style="margin: 0 auto; text-align: center;">
-            <?= \App\Services\QrCodeService::renderQrTag(
-                $settings['upi_qr_path'] ?? null,
-                $settings['upi_id'] ?? null,
-                $tenant['business_name'] ?? 'DoodhBee',
-                (float)$invoice['final_amount'],
-                85,
-                "Milk INV-{$invoice['id']}"
-            ) ?>
-        </div>
+        <?php if ($balanceDue > 0.009): ?>
+            <div class="font-bold" style="font-size: 8.5px; margin-bottom: 4px;">SCAN & PAY VIA UPI</div>
+            <div style="margin: 0 auto; text-align: center;">
+                <?= \App\Services\QrCodeService::renderQrTag(
+                    $settings['upi_qr_path'] ?? null,
+                    $settings['upi_id'] ?? null,
+                    $tenant['business_name'] ?? 'DoodhBee',
+                    $balanceDue,
+                    85,
+                    "Milk INV-{$invoice['id']}"
+                ) ?>
+            </div>
+        <?php else: ?>
+            <div class="font-bold" style="font-size: 10px; margin-bottom: 4px;">*** PAID IN FULL ***</div>
+        <?php endif; ?>
         <?php if (!empty($settings['upi_id'])): ?>
             <div style="font-size: 8.5px; margin-top: 4px;">UPI: <?= e($settings['upi_id']) ?></div>
         <?php endif; ?>

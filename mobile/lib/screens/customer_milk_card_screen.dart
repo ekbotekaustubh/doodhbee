@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../core/api/api_client.dart';
 import '../core/constants/api_constants.dart';
+import '../core/utils/json_parsers.dart';
 
 class CustomerMilkCardScreen extends StatefulWidget {
   final int customerId;
@@ -67,57 +68,64 @@ class _CustomerMilkCardScreenState extends State<CustomerMilkCardScreen> {
   Future<void> _loadSheet() async {
     setState(() => _isLoading = true);
 
-    final res = await _api.get(
-      ApiConstants.customerMonthDeliveries(widget.customerId),
-      queryParameters: {
-        'year': _selectedYear,
-        'month': _selectedMonth,
-      },
-    );
+    try {
+      final res = await _api.get(
+        ApiConstants.customerMonthDeliveries(widget.customerId),
+        queryParameters: {
+          'year': _selectedYear,
+          'month': _selectedMonth,
+        },
+      );
+      if (!mounted) return;
 
-    if (res.success && res.data != null) {
-      final data = Map<String, dynamic>.from(res.data);
-      final rawDays = (data['days'] as List? ?? []);
+      if (res.success && res.data is Map) {
+        final data = Map<String, dynamic>.from(res.data as Map);
+        final rawDays = (data['days'] as List? ?? []);
 
-      final parsedDays = rawDays.map((d) {
-        final dMap = Map<String, dynamic>.from(d as Map);
-        final rawShifts = Map<String, dynamic>.from(dMap['shifts'] as Map? ?? {});
+        final parsedDays = rawDays.map((d) {
+          final dMap = Map<String, dynamic>.from(d as Map);
+          final rawShifts = Map<String, dynamic>.from(dMap['shifts'] as Map? ?? {});
 
-        final morning = Map<String, dynamic>.from(rawShifts['morning'] as Map? ?? {
-          'status': 'delivered',
-          'quantity': 1.0,
-          'notes': '',
+          final morning = Map<String, dynamic>.from(rawShifts['morning'] as Map? ?? {
+            'status': 'delivered',
+            'quantity': 1.0,
+            'notes': '',
+          });
+          final evening = Map<String, dynamic>.from(rawShifts['evening'] as Map? ?? {
+            'status': 'delivered',
+            'quantity': 0.0,
+            'notes': '',
+          });
+
+          // Ensure default fallback quantities and valid statuses
+          morning['quantity'] = parseDouble(morning['quantity'], 1.0);
+          evening['quantity'] = parseDouble(evening['quantity'], 0.0);
+          final mSt = morning['status']?.toString() ?? 'delivered';
+          final eSt = evening['status']?.toString() ?? 'delivered';
+          if (mSt != 'delivered' && mSt != 'skipped' && mSt != 'leave') {
+            morning['status'] = 'delivered';
+          }
+          if (eSt != 'delivered' && eSt != 'skipped' && eSt != 'leave') {
+            evening['status'] = 'delivered';
+          }
+
+          return {
+            'day': dMap['day'],
+            'date': dMap['date'],
+            'day_of_week': dMap['day_of_week'],
+            'is_on_leave': parseBool(dMap['is_on_leave']),
+            'leave_reason': dMap['leave_reason'],
+            'morning': morning,
+            'evening': evening,
+          };
+        }).toList();
+
+        setState(() {
+          _days = parsedDays;
+          _summary = Map<String, dynamic>.from(data['summary'] as Map? ?? {});
         });
-        final evening = Map<String, dynamic>.from(rawShifts['evening'] as Map? ?? {
-          'status': 'delivered',
-          'quantity': 0.0,
-          'notes': '',
-        });
-
-        // Ensure default fallback quantities are stored
-        morning['quantity'] = (morning['quantity'] as num?)?.toDouble() ?? 1.0;
-        evening['quantity'] = (evening['quantity'] as num?)?.toDouble() ?? 0.0;
-        if (morning['status'] == 'pending') morning['status'] = 'delivered';
-        if (evening['status'] == 'pending') evening['status'] = 'delivered';
-
-        return {
-          'day': dMap['day'],
-          'date': dMap['date'],
-          'day_of_week': dMap['day_of_week'],
-          'is_on_leave': dMap['is_on_leave'] == true,
-          'leave_reason': dMap['leave_reason'],
-          'morning': morning,
-          'evening': evening,
-        };
-      }).toList();
-
-      setState(() {
-        _days = parsedDays;
-        _summary = Map<String, dynamic>.from(data['summary'] as Map? ?? {});
-      });
-      _recalculateSummary();
-    } else {
-      if (mounted) {
+        _recalculateSummary();
+      } else {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(res.error ?? 'Failed to load milk card.'),
@@ -125,9 +133,18 @@ class _CustomerMilkCardScreenState extends State<CustomerMilkCardScreen> {
           ),
         );
       }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error loading milk card: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
-
-    if (mounted) setState(() => _isLoading = false);
   }
 
   void _recalculateSummary() {
@@ -333,11 +350,11 @@ class _CustomerMilkCardScreenState extends State<CustomerMilkCardScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final totalLitres = ((_summary['total_litres'] as num?)?.toDouble() ?? 0.0);
-    final totalAmount = ((_summary['total_amount'] as num?)?.toDouble() ?? 0.0);
-    final delShifts = ((_summary['delivered_shifts'] as num?)?.toInt() ?? 0);
-    final skipShifts = ((_summary['skipped_shifts'] as num?)?.toInt() ?? 0);
-    final leaveShifts = ((_summary['leave_shifts'] as num?)?.toInt() ?? 0);
+    final totalLitres = parseDouble(_summary['total_litres']);
+    final totalAmount = parseDouble(_summary['total_amount']);
+    final delShifts = parseInt(_summary['delivered_shifts']);
+    final skipShifts = parseInt(_summary['skipped_shifts']);
+    final leaveShifts = parseInt(_summary['leave_shifts']);
 
     return Scaffold(
       appBar: AppBar(
@@ -423,8 +440,8 @@ class _CustomerMilkCardScreenState extends State<CustomerMilkCardScreen> {
                       final m = day['morning'] as Map<String, dynamic>;
                       final e = day['evening'] as Map<String, dynamic>;
 
-                      final dayQty = (m['status'] == 'delivered' ? (m['quantity'] as num).toDouble() : 0.0) +
-                          (e['status'] == 'delivered' ? (e['quantity'] as num).toDouble() : 0.0);
+                      final dayQty = (m['status'] == 'delivered' ? parseDouble(m['quantity']) : 0.0) +
+                          (e['status'] == 'delivered' ? parseDouble(e['quantity']) : 0.0);
 
                       return Card(
                         margin: const EdgeInsets.symmetric(vertical: 4),

@@ -17,6 +17,7 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
   final ApiClient _api = ApiClient();
 
   Map<String, dynamic>? _invoice;
+  Map<String, dynamic>? _summary;
   List<dynamic> _payments = [];
   Map<String, dynamic>? _settings;
   bool _isLoading = true;
@@ -26,6 +27,31 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
     if (val == null) return 0.0;
     if (val is num) return val.toDouble();
     return double.tryParse(val.toString()) ?? 0.0;
+  }
+
+  int _toInt(dynamic val) {
+    if (val == null) return 0;
+    if (val is int) return val;
+    return int.tryParse(val.toString()) ?? 0;
+  }
+
+  double get _finalAmount => _toDouble(_summary?['final_amount'] ?? _invoice?['final_amount']);
+  double get _paidAmount => _toDouble(_summary?['paid_amount'] ?? _invoice?['paid_amount']);
+  double get _carriedCovered => _toDouble(_summary?['carried_covered'] ?? _invoice?['carried_covered']);
+  double get _balanceDue {
+    if (_summary != null && (_summary!['balance_remaining'] != null || _summary!['balance_due'] != null)) {
+      return _toDouble(_summary!['balance_remaining'] ?? _summary!['balance_due']);
+    }
+    if (_invoice?['balance_due'] != null) {
+      return _toDouble(_invoice?['balance_due']);
+    }
+    final rem = _finalAmount - _paidAmount;
+    return rem > 0 ? rem : 0.0;
+  }
+
+  String _todayIso() {
+    final now = DateTime.now();
+    return '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
   }
 
   @override
@@ -42,29 +68,31 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
 
     try {
       final res = await _api.get('${ApiConstants.invoices}/${widget.invoiceId}');
+      if (!mounted) return;
 
-      if (res.success && res.data != null) {
+      if (res.success && res.data is Map) {
+        final data = Map<String, dynamic>.from(res.data as Map);
         setState(() {
-          _invoice = res.data['invoice'] is Map<String, dynamic>
-              ? res.data['invoice'] as Map<String, dynamic>
-              : (res.data['invoice'] is Map ? Map<String, dynamic>.from(res.data['invoice']) : null);
-          _payments = res.data['payments'] is List ? (res.data['payments'] as List) : [];
-          _settings = res.data['settings'] is Map<String, dynamic>
-              ? res.data['settings'] as Map<String, dynamic>
-              : (res.data['settings'] is Map ? Map<String, dynamic>.from(res.data['settings']) : null);
-          _isLoading = false;
+          _invoice = data['invoice'] is Map ? Map<String, dynamic>.from(data['invoice'] as Map) : null;
+          _summary = data['summary'] is Map ? Map<String, dynamic>.from(data['summary'] as Map) : null;
+          _payments = data['payments'] is List ? (data['payments'] as List) : [];
+          _settings = data['settings'] is Map ? Map<String, dynamic>.from(data['settings'] as Map) : null;
         });
       } else {
         setState(() {
           _errorMessage = res.error ?? res.message ?? 'Invoice not found or could not be loaded.';
-          _isLoading = false;
         });
       }
     } catch (e) {
-      setState(() {
-        _errorMessage = 'Network error or unable to reach server: $e';
-        _isLoading = false;
-      });
+      if (mounted) {
+        setState(() {
+          _errorMessage = 'Network error or unable to reach server: $e';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 
@@ -119,7 +147,13 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
 
   void _showUpiQrDialog() {
     final upiId = _settings?['upi_id'] ?? 'krushnadairy@oksbi';
-    final balance = _toDouble(_invoice?['final_amount']);
+    final balance = _balanceDue;
+    if (balance <= 0.009) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('This invoice is already paid in full.')),
+      );
+      return;
+    }
     final customerName = _invoice?['customer_name'] ?? 'Customer';
 
     final upiUri = 'upi://pay?pa=$upiId&pn=DoodhBee%20Dairy&am=${balance.toStringAsFixed(2)}&cu=INR&tn=Milk%20Bill%20for%20$customerName';
@@ -155,65 +189,204 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
     );
   }
 
+  Future<void> _voidPayment(int paymentId, double amount) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Void Payment?', style: TextStyle(fontWeight: FontWeight.bold)),
+        content: Text('Remove payment of ₹${amount.toStringAsFixed(2)}? Invoice balance will be recalculated.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            child: const Text('Void Payment'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    final res = await _api.delete('${ApiConstants.payments}/$paymentId');
+    if (!mounted) return;
+    if (res.success) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Payment voided and balances updated.'), backgroundColor: Colors.green),
+      );
+      _loadInvoiceDetail();
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(res.error ?? 'Failed to void payment.'), backgroundColor: Colors.red),
+      );
+    }
+  }
+
   void _showCollectPaymentDialog() {
-    final balance = _toDouble(_invoice?['final_amount']);
+    final balance = _balanceDue;
+    if (balance <= 0.009) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Invoice is already paid in full.')),
+      );
+      return;
+    }
+    final customerId = _toInt(_invoice?['customer_id']);
     final amountController = TextEditingController(text: balance.toStringAsFixed(2));
     final refController = TextEditingController();
-    String paymentMode = 'cash';
+    final notesController = TextEditingController();
+    String paymentMethod = 'cash';
+    String? dialogError;
+    bool isSaving = false;
 
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (context, setModalState) => AlertDialog(
+        builder: (modalCtx, setModalState) => AlertDialog(
           title: const Text('Record Payment', style: TextStyle(fontWeight: FontWeight.bold)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: amountController,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'Amount Received (₹)', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                initialValue: paymentMode,
-                decoration: const InputDecoration(labelText: 'Payment Mode', border: OutlineInputBorder()),
-                items: const [
-                  DropdownMenuItem(value: 'cash', child: Text('💵 Cash')),
-                  DropdownMenuItem(value: 'upi', child: Text('📱 UPI / Google Pay')),
-                  DropdownMenuItem(value: 'bank_transfer', child: Text('🏦 Bank Transfer')),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                  ),
+                  child: Column(
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('Bill Total:', style: TextStyle(fontSize: 12, color: Colors.black54)),
+                          Text('₹${_finalAmount.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('Already Paid:', style: TextStyle(fontSize: 12, color: Colors.black54)),
+                          Text('₹${_paidAmount.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF15803D))),
+                        ],
+                      ),
+                      const Divider(height: 12),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('Remaining Due:', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                          Text('₹${balance.toStringAsFixed(2)}', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w900, color: Color(0xFFDC2626))),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => amountController.text = balance.toStringAsFixed(2),
+                        child: const Text('Full Due', style: TextStyle(fontSize: 12)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => amountController.text = (balance / 2).toStringAsFixed(2),
+                        child: const Text('50% Partial', style: TextStyle(fontSize: 12)),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: amountController,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Amount Received (₹)',
+                    border: OutlineInputBorder(),
+                    helperText: 'Partial or full amount (overpayment not allowed)',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: paymentMethod,
+                  decoration: const InputDecoration(labelText: 'Payment Method', border: OutlineInputBorder()),
+                  items: const [
+                    DropdownMenuItem(value: 'cash', child: Text('💵 Cash')),
+                    DropdownMenuItem(value: 'upi', child: Text('📱 UPI / Google Pay')),
+                    DropdownMenuItem(value: 'bank_transfer', child: Text('🏦 Bank Transfer')),
+                    DropdownMenuItem(value: 'cheque', child: Text('🧾 Cheque')),
+                  ],
+                  onChanged: (val) => setModalState(() => paymentMethod = val ?? 'cash'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: refController,
+                  decoration: const InputDecoration(labelText: 'UTR / Reference (Optional)', border: OutlineInputBorder()),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: notesController,
+                  decoration: const InputDecoration(labelText: 'Notes (Optional)', border: OutlineInputBorder()),
+                ),
+                if (dialogError != null) ...[
+                  const SizedBox(height: 10),
+                  Text(dialogError!, style: const TextStyle(color: Colors.red, fontSize: 12, fontWeight: FontWeight.bold)),
                 ],
-                onChanged: (val) => setModalState(() => paymentMode = val ?? 'cash'),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: refController,
-                decoration: const InputDecoration(labelText: 'UTR / Reference (Optional)', border: OutlineInputBorder()),
-              ),
-            ],
+              ],
+            ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            TextButton(onPressed: isSaving ? null : () => Navigator.pop(ctx), child: const Text('Cancel')),
             ElevatedButton(
-              onPressed: () async {
-                final amt = double.tryParse(amountController.text) ?? 0.0;
-                if (amt <= 0) return;
+              onPressed: isSaving
+                  ? null
+                  : () async {
+                      final amt = double.tryParse(amountController.text.trim()) ?? 0.0;
+                      if (amt <= 0) {
+                        setModalState(() => dialogError = 'Enter a valid payment amount greater than 0.');
+                        return;
+                      }
+                      if (amt > balance + 0.009) {
+                        setModalState(() => dialogError = 'Overpayment not allowed. Max payable is ₹${balance.toStringAsFixed(2)}.');
+                        return;
+                      }
 
-                final res = await _api.post(ApiConstants.payments, data: {
-                  'invoice_id': widget.invoiceId,
-                  'amount': amt,
-                  'payment_mode': paymentMode,
-                  'reference_number': refController.text.trim(),
-                });
+                      setModalState(() {
+                        isSaving = true;
+                        dialogError = null;
+                      });
 
-                if (res.success) {
-                  if (ctx.mounted) {
-                    Navigator.pop(ctx);
-                  }
-                  _loadInvoiceDetail();
-                }
-              },
-              child: const Text('Save Payment'),
+                      final res = await _api.post(ApiConstants.payments, data: {
+                        'customer_id': customerId,
+                        'invoice_id': widget.invoiceId,
+                        'amount': amt,
+                        'payment_date': _todayIso(),
+                        'payment_method': paymentMethod,
+                        'reference_no': refController.text.trim(),
+                        'notes': notesController.text.trim(),
+                      });
+
+                      if (res.success) {
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Payment of ₹${amt.toStringAsFixed(2)} recorded!'), backgroundColor: Colors.green),
+                          );
+                        }
+                        _loadInvoiceDetail();
+                      } else {
+                        setModalState(() {
+                          isSaving = false;
+                          dialogError = res.error ?? 'Failed to save payment.';
+                        });
+                      }
+                    },
+              child: Text(isSaving ? 'Saving...' : 'Save Payment'),
             ),
           ],
         ),
@@ -270,8 +443,21 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
 
     final inv = _invoice!;
     final totalUnits = _toDouble(inv['total_units']);
-    final finalAmount = _toDouble(inv['final_amount']);
-    final isPaid = inv['payment_status'] == 'paid';
+    final previousBalance = _toDouble(inv['previous_balance']);
+    final finalAmount = _finalAmount;
+    final paidAmount = _paidAmount;
+    final balanceDue = _balanceDue;
+    final status = (inv['payment_status'] ?? 'unpaid').toString();
+    final isPaid = status == 'paid';
+    final isPartial = status == 'partial';
+
+    final badgeBg = isPaid
+        ? const Color(0xFFDCFCE7)
+        : (isPartial ? const Color(0xFFE0F2FE) : const Color(0xFFFEE2E2));
+    final badgeText = isPaid
+        ? const Color(0xFF15803D)
+        : (isPartial ? const Color(0xFF0369A1) : const Color(0xFFB91C1C));
+    final badgeLabel = isPaid ? 'PAID' : (isPartial ? 'PARTIAL' : 'UNPAID');
 
     return Scaffold(
       appBar: AppBar(
@@ -321,15 +507,15 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                           decoration: BoxDecoration(
-                            color: isPaid ? const Color(0xFFDCFCE7) : const Color(0xFFFEE2E2),
+                            color: badgeBg,
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(
-                            isPaid ? 'PAID' : 'UNPAID',
+                            badgeLabel,
                             style: TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.bold,
-                              color: isPaid ? const Color(0xFF15803D) : const Color(0xFFB91C1C),
+                              color: badgeText,
                             ),
                           ),
                         ),
@@ -345,12 +531,47 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
                         Text('${totalUnits.toStringAsFixed(1)} Liters', style: const TextStyle(fontWeight: FontWeight.bold)),
                       ],
                     ),
+                    if (previousBalance > 0) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('Previous Unpaid Balance:', style: TextStyle(color: Color(0xFFBE123C))),
+                          Text('+ ₹${previousBalance.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFFBE123C))),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text('Total Bill Amount:'),
-                        Text('₹${finalAmount.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 18, color: Color(0xFF0284C7))),
+                        Text('₹${finalAmount.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16, color: Color(0xFF0F172A))),
+                      ],
+                    ),
+                    if (paidAmount > 0) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('Paid So Far:', style: TextStyle(color: Color(0xFF15803D))),
+                          Text('- ₹${paidAmount.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF15803D))),
+                        ],
+                      ),
+                    ],
+                    const Divider(height: 20),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('Balance Remaining Due:', style: TextStyle(fontWeight: FontWeight.bold)),
+                        Text(
+                          '₹${balanceDue.toStringAsFixed(2)}',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w900,
+                            fontSize: 18,
+                            color: balanceDue > 0 ? const Color(0xFFDC2626) : const Color(0xFF15803D),
+                          ),
+                        ),
                       ],
                     ),
                   ],
@@ -381,13 +602,15 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
                 ),
               ],
             ),
-            const SizedBox(height: 10),
-            ElevatedButton.icon(
-              onPressed: _showCollectPaymentDialog,
-              icon: const Icon(Icons.payment, size: 18),
-              label: const Text('Collect Doorstep Payment'),
-              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF16A34A)),
-            ),
+            if (balanceDue > 0.009) ...[
+              const SizedBox(height: 10),
+              ElevatedButton.icon(
+                onPressed: _showCollectPaymentDialog,
+                icon: const Icon(Icons.payment, size: 18),
+                label: Text('Collect Payment (₹${balanceDue.toStringAsFixed(2)} Due)'),
+                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF16A34A)),
+              ),
+            ],
             const SizedBox(height: 10),
             OutlinedButton.icon(
               onPressed: () {
@@ -405,23 +628,47 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
             const Text('Payment Transactions:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
             const SizedBox(height: 8),
 
+            if (_carriedCovered > 0.009)
+              Card(
+                color: const Color(0xFFF0F9FF),
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Text(
+                    '₹${_carriedCovered.toStringAsFixed(2)} of this bill was settled via a subsequent month\'s combined bill.',
+                    style: const TextStyle(fontSize: 12, color: Color(0xFF0369A1), fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ),
+
             if (_payments.isEmpty)
               const Card(
                 child: Padding(
                   padding: EdgeInsets.all(16),
-                  child: Center(child: Text('No payments recorded yet')),
+                  child: Center(child: Text('No direct payments recorded yet')),
                 ),
               )
             else
               ..._payments.map((p) {
+                final method = (p['payment_method'] ?? p['payment_mode'] ?? 'cash').toString().toUpperCase();
+                final ref = (p['reference_no'] ?? p['reference_number'] ?? '').toString();
+                final amt = _toDouble(p['amount']);
+                final pid = _toInt(p['id']);
+
                 return Card(
                   child: ListTile(
                     leading: const CircleAvatar(
                       backgroundColor: Color(0xFFDCFCE7),
                       child: Text('✓', style: TextStyle(color: Color(0xFF15803D), fontWeight: FontWeight.bold)),
                     ),
-                    title: Text('₹${_toDouble(p['amount']).toStringAsFixed(2)} via ${(p['payment_mode'] ?? 'cash').toUpperCase()}'),
-                    subtitle: Text('Date: ${p['payment_date'] ?? ''} ${p['reference_number'] != null ? '• Ref: ${p['reference_number']}' : ''}'),
+                    title: Text('₹${amt.toStringAsFixed(2)} via $method'),
+                    subtitle: Text('Date: ${p['payment_date'] ?? ''}${ref.isNotEmpty ? ' • Ref: $ref' : ''}'),
+                    trailing: pid > 0
+                        ? IconButton(
+                            icon: const Icon(Icons.delete_outline, color: Colors.red),
+                            tooltip: 'Void Payment',
+                            onPressed: () => _voidPayment(pid, amt),
+                          )
+                        : null,
                   ),
                 );
               }),

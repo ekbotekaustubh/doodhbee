@@ -35,11 +35,27 @@ class _CustomerLeaveScreenState extends State<CustomerLeaveScreen> {
 
   Future<void> _loadLeaves() async {
     setState(() => _isLoading = true);
-    final res = await _api.get('${ApiConstants.customers}/${widget.customerId}/leaves');
-    if (res.success && res.data != null) {
-      setState(() => _leaves = res.data as List);
+    try {
+      final res = await _api.get('${ApiConstants.customers}/${widget.customerId}/leaves');
+      if (!mounted) return;
+      if (res.success && res.data is List) {
+        setState(() => _leaves = res.data as List);
+      } else if (!res.success) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(res.error ?? 'Failed to load leaves'), backgroundColor: Colors.red),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error loading leaves: $e'), backgroundColor: Colors.red),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
-    setState(() => _isLoading = false);
   }
 
   Future<void> _scheduleLeave() async {

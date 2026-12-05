@@ -56,27 +56,36 @@ class _CustomerFormScreenState extends State<CustomerFormScreen> {
 
   Future<void> _loadRoutes() async {
     setState(() => _isLoadingRoutes = true);
-    final res = await _api.get(ApiConstants.deliveryRoutes);
+    try {
+      final res = await _api.get(ApiConstants.deliveryRoutes);
+      if (!mounted) return;
 
-    if (res.success && res.data != null) {
-      final list = (res.data as List).map((m) => DeliveryRoute.fromJson(m)).toList();
-      setState(() {
-        _routes = list;
-        if (_selectedRouteId == null || !_routes.any((r) => r.id == _selectedRouteId)) {
-          final defaultR = _routes.firstWhere(
-            (r) => r.isDefault,
-            orElse: () => _routes.isNotEmpty
-                ? _routes.first
-                : DeliveryRoute(id: 0, tenantId: 0, name: 'Main Route'),
-          );
-          if (defaultR.id > 0) {
-            _selectedRouteId = defaultR.id;
+      if (res.success && res.data is List) {
+        final list = (res.data as List)
+            .whereType<Map>()
+            .map((m) => DeliveryRoute.fromJson(Map<String, dynamic>.from(m)))
+            .toList();
+        setState(() {
+          _routes = list;
+          if (_selectedRouteId == null || !_routes.any((r) => r.id == _selectedRouteId)) {
+            final defaultR = _routes.firstWhere(
+              (r) => r.isDefault,
+              orElse: () => _routes.isNotEmpty
+                  ? _routes.first
+                  : DeliveryRoute(id: 0, tenantId: 0, name: 'Main Route'),
+            );
+            if (defaultR.id > 0) {
+              _selectedRouteId = defaultR.id;
+            }
           }
-        }
-      });
+        });
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) {
+        setState(() => _isLoadingRoutes = false);
+      }
     }
-
-    setState(() => _isLoadingRoutes = false);
   }
 
   void _showAddRouteDialog() {

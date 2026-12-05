@@ -42,10 +42,12 @@ class ApiClient {
 
     _dio.interceptors.add(InterceptorsWrapper(
       onRequest: (options, handler) async {
-        final token = await _secureStorage.read(key: 'auth_token');
-        if (token != null && token.isNotEmpty) {
-          options.headers['Authorization'] = 'Bearer $token';
-        }
+        try {
+          final token = await _secureStorage.read(key: 'auth_token');
+          if (token != null && token.isNotEmpty) {
+            options.headers['Authorization'] = 'Bearer $token';
+          }
+        } catch (_) {}
         return handler.next(options);
       },
       onError: (DioException e, handler) {
@@ -57,11 +59,13 @@ class ApiClient {
   }
 
   Future<void> _loadCustomBaseUrl() async {
-    final prefs = await SharedPreferences.getInstance();
-    final savedUrl = prefs.getString('custom_base_url');
-    if (savedUrl != null && savedUrl.isNotEmpty) {
-      setBaseUrl(savedUrl);
-    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedUrl = prefs.getString('custom_base_url');
+      if (savedUrl != null && savedUrl.isNotEmpty) {
+        setBaseUrl(savedUrl);
+      }
+    } catch (_) {}
   }
 
   void setBaseUrl(String url) {
@@ -77,6 +81,8 @@ class ApiClient {
       return _formatResponse(response);
     } on DioException catch (e) {
       return _formatError(e);
+    } catch (e) {
+      return ApiResponse(success: false, statusCode: 0, error: 'Unexpected error: $e');
     }
   }
 
@@ -86,6 +92,8 @@ class ApiClient {
       return _formatResponse(response);
     } on DioException catch (e) {
       return _formatError(e);
+    } catch (e) {
+      return ApiResponse(success: false, statusCode: 0, error: 'Unexpected error: $e');
     }
   }
 
@@ -95,6 +103,8 @@ class ApiClient {
       return _formatResponse(response);
     } on DioException catch (e) {
       return _formatError(e);
+    } catch (e) {
+      return ApiResponse(success: false, statusCode: 0, error: 'Unexpected error: $e');
     }
   }
 
@@ -104,6 +114,8 @@ class ApiClient {
       return _formatResponse(response);
     } on DioException catch (e) {
       return _formatError(e);
+    } catch (e) {
+      return ApiResponse(success: false, statusCode: 0, error: 'Unexpected error: $e');
     }
   }
 

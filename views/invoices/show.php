@@ -1,9 +1,20 @@
-<div class="space-y-6 max-w-4xl mx-auto" x-data="{ showPaymentModal: false, showWhatsAppModal: false }">
+<?php
+$paidAmount = (float)($summary['paid_amount'] ?? $invoice['paid_amount'] ?? 0.0);
+$directPaid = (float)($summary['direct_paid'] ?? $invoice['direct_paid'] ?? $paidAmount);
+$carriedCovered = (float)($summary['carried_covered'] ?? $invoice['carried_covered'] ?? 0.0);
+$balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?? $invoice['balance_due'] ?? max(0.0, round((float)$invoice['final_amount'] - $paidAmount, 2)));
+?>
+<div class="space-y-6 max-w-4xl mx-auto" x-data="{ showPaymentModal: false, showWhatsAppModal: false, payAmount: '<?= number_format($balanceDue, 2, '.', '') ?>' }">
     <!-- Top Action Bar -->
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <a href="<?= url("/invoices?year={$invoice['billing_year']}&month={$invoice['billing_month']}") ?>" class="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-slate-900">
-            ← Back to Invoices (<?= sprintf('%02d/%04d', $invoice['billing_month'], $invoice['billing_year']) ?>)
-        </a>
+        <div class="flex items-center gap-3">
+            <a href="<?= url("/invoices?year={$invoice['billing_year']}&month={$invoice['billing_month']}") ?>" class="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-slate-900">
+                ← Back to Invoices (<?= sprintf('%02d/%04d', $invoice['billing_month'], $invoice['billing_year']) ?>)
+            </a>
+            <a href="<?= url("/customers/{$invoice['customer_id']}/ledger") ?>" class="inline-flex items-center gap-1 text-xs font-bold text-blue-600 hover:text-blue-800">
+                📒 Customer Ledger
+            </a>
+        </div>
 
         <div class="flex flex-wrap items-center gap-2">
             <!-- Recalculate Form -->
@@ -33,9 +44,15 @@
             </a>
 
             <!-- Record Payment Button -->
-            <button @click="showPaymentModal = true" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black shadow-sm flex items-center gap-1.5">
-                <span>💰 Record Payment</span>
-            </button>
+            <?php if ($balanceDue > 0.009): ?>
+                <button @click="payAmount = '<?= number_format($balanceDue, 2, '.', '') ?>'; showPaymentModal = true" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black shadow-sm flex items-center gap-1.5">
+                    <span>💰 Record Payment</span>
+                </button>
+            <?php else: ?>
+                <span class="px-3.5 py-2 bg-emerald-100 text-emerald-800 rounded-xl text-xs font-black border border-emerald-300">
+                    ✓ Paid in Full
+                </span>
+            <?php endif; ?>
 
             <!-- Thermal Receipt Print -->
             <a href="<?= url("/invoices/{$invoice['id']}/thermal") ?>" class="px-3.5 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-black shadow-sm flex items-center gap-1">
@@ -234,15 +251,15 @@
                     </div>
                 <?php endif; ?>
 
-                <!-- Payments Deducted -->
+                <!-- Payments Deducted (Unallocated Advances Applied at Billing) -->
                 <?php 
                 $paymentsRec = (float)($breakdown['payments_received'] ?? 0.0);
                 if ($paymentsRec > 0): 
                 ?>
                     <div class="flex items-center justify-between pb-3 border-b border-slate-200 text-emerald-700">
                         <div>
-                            <div class="font-bold">Payments Received / Advances</div>
-                            <div class="text-xs text-emerald-600">Deducted from current total payable</div>
+                            <div class="font-bold">Advance Payments Adjusted</div>
+                            <div class="text-xs text-emerald-600">Pre-payments deducted from current total</div>
                         </div>
                         <div class="font-black text-base">
                             - <?= formatMoney($paymentsRec) ?>
@@ -250,15 +267,38 @@
                     </div>
                 <?php endif; ?>
 
-                <!-- Grand Total -->
-                <div class="flex items-center justify-between pt-2 text-lg">
-                    <div class="font-black text-slate-900 uppercase">
-                        Total Amount Due
+                <!-- Total Billed -->
+                <div class="flex items-center justify-between pt-1 <?= $paidAmount > 0 ? 'pb-3 border-b border-slate-200' : '' ?>">
+                    <div class="font-black text-slate-900 uppercase text-base">
+                        Total Bill Amount
                     </div>
-                    <div class="font-black text-2xl text-blue-700">
+                    <div class="font-black text-xl <?= $paidAmount > 0 ? 'text-slate-900' : 'text-2xl text-blue-700' ?>">
                         <?= formatMoney($invoice['final_amount']) ?>
                     </div>
                 </div>
+
+                <?php if ($paidAmount > 0): ?>
+                    <div class="flex items-center justify-between pb-3 border-b border-slate-200 text-emerald-700">
+                        <div>
+                            <div class="font-bold">Payments Recorded</div>
+                            <div class="text-xs text-emerald-600">
+                                <?= $carriedCovered > 0 ? 'Includes ' . formatMoney($carriedCovered) . ' settled via subsequent bill' : 'Paid towards this invoice' ?>
+                            </div>
+                        </div>
+                        <div class="font-black text-base">
+                            - <?= formatMoney($paidAmount) ?>
+                        </div>
+                    </div>
+
+                    <div class="flex items-center justify-between pt-1 text-lg">
+                        <div class="font-black text-slate-900 uppercase">
+                            Balance Remaining Due
+                        </div>
+                        <div class="font-black text-2xl <?= $balanceDue > 0 ? 'text-rose-700' : 'text-emerald-700' ?>">
+                            <?= formatMoney($balanceDue) ?>
+                        </div>
+                    </div>
+                <?php endif; ?>
             </div>
         </div>
 
@@ -278,15 +318,21 @@
 
             <!-- Dynamic UPI QR -->
             <div class="text-center">
-                <div class="text-[11px] font-black uppercase tracking-wider text-slate-500 mb-1.5">Scan & Pay via UPI</div>
-                <?= \App\Services\QrCodeService::renderQrTag(
-                    $settings['upi_qr_path'] ?? null,
-                    $settings['upi_id'] ?? null,
-                    $tenant['business_name'] ?? 'DoodhBee',
-                    (float)$invoice['final_amount'],
-                    130,
-                    "Milk Bill INV-{$invoice['id']}"
-                ) ?>
+                <?php if ($balanceDue > 0.009): ?>
+                    <div class="text-[11px] font-black uppercase tracking-wider text-slate-500 mb-1.5">Scan & Pay via UPI (<?= formatMoney($balanceDue) ?>)</div>
+                    <?= \App\Services\QrCodeService::renderQrTag(
+                        $settings['upi_qr_path'] ?? null,
+                        $settings['upi_id'] ?? null,
+                        $tenant['business_name'] ?? 'DoodhBee',
+                        $balanceDue,
+                        130,
+                        "Milk Bill INV-{$invoice['id']}"
+                    ) ?>
+                <?php else: ?>
+                    <div class="px-4 py-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-black">
+                        ✓ Invoice Paid in Full
+                    </div>
+                <?php endif; ?>
             </div>
         </div>
     </div>
@@ -450,25 +496,39 @@
     <!-- Payments Ledger Card -->
     <div class="bg-white rounded-3xl border border-slate-200 p-6 md:p-8 shadow-sm space-y-4">
         <div class="flex items-center justify-between">
-            <h3 class="text-base font-black text-slate-900 flex items-center gap-2">
-                <span>💰 Payments Received for this Invoice</span>
-            </h3>
-            <button @click="showPaymentModal = true" class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black shadow transition">
-                + Record Payment
-            </button>
+            <div>
+                <h3 class="text-base font-black text-slate-900 flex items-center gap-2">
+                    <span>💰 Payments Received for this Invoice</span>
+                </h3>
+                <p class="text-xs text-slate-500 mt-0.5">
+                    Paid: <strong class="text-emerald-700"><?= formatMoney($paidAmount) ?></strong> •
+                    Remaining Due: <strong class="<?= $balanceDue > 0 ? 'text-rose-700' : 'text-emerald-700' ?>"><?= formatMoney($balanceDue) ?></strong>
+                </p>
+            </div>
+            <?php if ($balanceDue > 0.009): ?>
+                <button @click="payAmount = '<?= number_format($balanceDue, 2, '.', '') ?>'; showPaymentModal = true" class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black shadow transition">
+                    + Record Payment
+                </button>
+            <?php endif; ?>
         </div>
+
+        <?php if ($carriedCovered > 0.009): ?>
+            <div class="p-3 rounded-2xl bg-sky-50 border border-sky-200 text-xs text-sky-900 font-semibold">
+                ℹ️ <strong><?= formatMoney($carriedCovered) ?></strong> of this invoice's carried-forward balance was covered by payments recorded on a subsequent month's combined bill.
+            </div>
+        <?php endif; ?>
 
         <?php if (empty($payments)): ?>
             <div class="p-6 text-center text-xs text-slate-500 italic bg-slate-50 rounded-2xl">
-                No payments recorded yet for this invoice.
+                No direct payments recorded yet for this invoice.
             </div>
         <?php else: ?>
             <div class="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden">
                 <?php foreach ($payments as $p): ?>
-                    <div class="p-3.5 bg-slate-50/50 flex items-center justify-between text-xs">
+                    <div class="p-3.5 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                         <div>
                             <span class="font-black text-slate-900"><?= formatMoney($p['amount']) ?></span>
-                            <span class="text-slate-500 ml-2">via <?= strtoupper($p['payment_method']) ?></span>
+                            <span class="text-slate-500 ml-2">via <?= strtoupper((string)$p['payment_method']) ?></span>
                             <span class="text-slate-400 ml-2 font-mono"><?= formatDate($p['payment_date'], 'd M Y') ?></span>
                             <?php if (!empty($p['reference_no'])): ?>
                                 <span class="text-slate-500 ml-2 font-mono">Ref: <?= e($p['reference_no']) ?></span>
@@ -477,7 +537,15 @@
                                 <span class="italic text-slate-400 ml-2">(<?= e($p['notes']) ?>)</span>
                             <?php endif; ?>
                         </div>
-                        <span class="text-emerald-600 font-bold">✓ Cleared</span>
+                        <div class="flex items-center gap-3 self-end sm:self-center">
+                            <span class="text-emerald-600 font-bold">✓ Cleared</span>
+                            <form method="POST" action="<?= url("/invoices/{$invoice['id']}/payment/{$p['id']}/delete") ?>" onsubmit="return confirm('Void and delete this payment of <?= formatMoney($p['amount']) ?>? Invoice balance will be recalculated.');" class="inline">
+                                <?= \App\Core\Auth::csrfField() ?>
+                                <button type="submit" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[11px] transition">
+                                    🗑️ Void
+                                </button>
+                            </form>
+                        </div>
                     </div>
                 <?php endforeach; ?>
             </div>
@@ -492,12 +560,39 @@
                 <button @click="showPaymentModal = false" class="text-slate-400 hover:text-slate-700 font-bold">✕</button>
             </div>
 
+            <div class="bg-slate-50 rounded-2xl p-3.5 border border-slate-200 mb-4 text-xs space-y-1">
+                <div class="flex justify-between">
+                    <span class="text-slate-500">Total Bill Amount:</span>
+                    <span class="font-bold text-slate-900"><?= formatMoney($invoice['final_amount']) ?></span>
+                </div>
+                <div class="flex justify-between">
+                    <span class="text-slate-500">Already Paid:</span>
+                    <span class="font-bold text-emerald-700"><?= formatMoney($paidAmount) ?></span>
+                </div>
+                <div class="flex justify-between border-t border-slate-200 pt-1 text-sm">
+                    <span class="font-black text-slate-800">Remaining Balance Due:</span>
+                    <span class="font-black text-rose-700"><?= formatMoney($balanceDue) ?></span>
+                </div>
+            </div>
+
             <form method="POST" action="<?= url("/invoices/{$invoice['id']}/payment") ?>" class="space-y-4">
                 <?= \App\Core\Auth::csrfField() ?>
+                <input type="hidden" name="customer_id" value="<?= (int)$invoice['customer_id'] ?>">
 
                 <div>
-                    <label class="block text-xs font-black uppercase text-slate-700 mb-1">Payment Amount (₹) *</label>
-                    <input type="number" step="0.5" min="1" name="amount" required value="<?= e($invoice['final_amount']) ?>" class="w-full text-base font-black px-3.5 py-2.5 border-2 border-emerald-400 rounded-xl focus:ring-2 focus:ring-emerald-500">
+                    <div class="flex items-center justify-between mb-1">
+                        <label class="block text-xs font-black uppercase text-slate-700">Payment Amount (₹) *</label>
+                        <div class="flex items-center gap-1.5">
+                            <button type="button" @click="payAmount = '<?= number_format($balanceDue, 2, '.', '') ?>'" class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold hover:bg-emerald-200">
+                                Full Due
+                            </button>
+                            <button type="button" @click="payAmount = '<?= number_format(round($balanceDue / 2, 2), 2, '.', '') ?>'" class="px-2 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px] font-bold hover:bg-sky-200">
+                                50% Partial
+                            </button>
+                        </div>
+                    </div>
+                    <input type="number" step="0.01" min="0.01" max="<?= number_format($balanceDue, 2, '.', '') ?>" name="amount" x-model="payAmount" required class="w-full text-base font-black px-3.5 py-2.5 border-2 border-emerald-400 rounded-xl focus:ring-2 focus:ring-emerald-500">
+                    <p class="text-[11px] text-slate-500 mt-1">Enter partial or full amount up to <?= formatMoney($balanceDue) ?> (overpayment not allowed).</p>
                 </div>
 
                 <div class="grid grid-cols-2 gap-3">
@@ -523,7 +618,7 @@
 
                 <div>
                     <label class="block text-xs font-black uppercase text-slate-700 mb-1">Notes</label>
-                    <input type="text" name="notes" placeholder="e.g. Paid in cash at doorstep" class="w-full text-xs px-3.5 py-2 border border-slate-300 rounded-xl">
+                    <input type="text" name="notes" placeholder="e.g. Partial cash paid at doorstep" class="w-full text-xs px-3.5 py-2 border border-slate-300 rounded-xl">
                 </div>
 
                 <div class="pt-3">

@@ -28,19 +28,31 @@ class _ProductListScreenState extends State<ProductListScreen> {
       _errorMessage = null;
     });
 
-    final res = await _api.get(ApiConstants.products);
+    try {
+      final res = await _api.get(ApiConstants.products);
+      if (!mounted) return;
 
-    if (res.success && res.data != null) {
-      final list = (res.data as List).map((m) => Product.fromJson(m)).toList();
-      setState(() {
-        _products = list;
-        _isLoading = false;
-      });
-    } else {
-      setState(() {
-        _errorMessage = res.error ?? 'Failed to load products';
-        _isLoading = false;
-      });
+      if (res.success && res.data is List) {
+        final list = (res.data as List)
+            .whereType<Map>()
+            .map((m) => Product.fromJson(Map<String, dynamic>.from(m)))
+            .toList();
+        setState(() {
+          _products = list;
+        });
+      } else {
+        setState(() {
+          _errorMessage = res.error ?? 'Failed to load products';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorMessage = 'Failed to parse products: $e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 

@@ -28,19 +28,31 @@ class _ChargesScreenState extends State<ChargesScreen> {
       _errorMessage = null;
     });
 
-    final res = await _api.get('${ApiConstants.settings}/charges');
+    try {
+      final res = await _api.get('${ApiConstants.settings}/charges');
+      if (!mounted) return;
 
-    if (res.success && res.data != null) {
-      final list = (res.data as List).map((m) => AdditionalCharge.fromJson(m)).toList();
-      setState(() {
-        _charges = list;
-        _isLoading = false;
-      });
-    } else {
-      setState(() {
-        _errorMessage = res.error ?? 'Failed to load additional charges';
-        _isLoading = false;
-      });
+      if (res.success && res.data is List) {
+        final list = (res.data as List)
+            .whereType<Map>()
+            .map((m) => AdditionalCharge.fromJson(Map<String, dynamic>.from(m)))
+            .toList();
+        setState(() {
+          _charges = list;
+        });
+      } else {
+        setState(() {
+          _errorMessage = res.error ?? 'Failed to load additional charges';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorMessage = 'Failed to parse charges: $e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 

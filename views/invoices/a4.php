@@ -4,6 +4,8 @@
 /** @var array $tenant */
 /** @var array $settings */
 $isPdf = !empty($isPdf);
+$paidAmount = (float)($summary['paid_amount'] ?? $invoice['paid_amount'] ?? 0.0);
+$balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?? $invoice['balance_due'] ?? max(0.0, round((float)$invoice['final_amount'] - $paidAmount, 2)));
 ?>
 <?php if ($isPdf): ?>
 <!DOCTYPE html>
@@ -413,9 +415,19 @@ $isPdf = !empty($isPdf);
         </tbody>
         <tfoot>
             <tr>
-                <td colspan="3" style="text-transform: uppercase;">Total Amount Payable</td>
-                <td style="text-align: right;" class="total-amount"><?= formatMoney($invoice['final_amount']) ?></td>
+                <td colspan="3" style="text-transform: uppercase;">Total Billed Amount</td>
+                <td style="text-align: right;" class="<?= $paidAmount > 0 ? '' : 'total-amount' ?>"><?= formatMoney($invoice['final_amount']) ?></td>
             </tr>
+            <?php if ($paidAmount > 0): ?>
+                <tr>
+                    <td colspan="3" style="color: #047857;">Less: Payments Received</td>
+                    <td style="text-align: right; color: #047857;">- <?= formatMoney($paidAmount) ?></td>
+                </tr>
+                <tr>
+                    <td colspan="3" style="text-transform: uppercase;">Balance Remaining Due</td>
+                    <td style="text-align: right;" class="total-amount"><?= formatMoney($balanceDue) ?></td>
+                </tr>
+            <?php endif; ?>
         </tfoot>
     </table>
 
@@ -511,15 +523,19 @@ $isPdf = !empty($isPdf);
                 </div>
             </td>
             <td style="width: 105px; vertical-align: top; text-align: center;">
-                <div class="label-caps" style="color: #64748b; margin-bottom: 2px;">Scan to Pay UPI</div>
-                <?= \App\Services\QrCodeService::renderQrTag(
-                    $settings['upi_qr_path'] ?? null,
-                    $settings['upi_id'] ?? null,
-                    $tenant['business_name'] ?? 'DoodhBee',
-                    (float)$invoice['final_amount'],
-                    90,
-                    "Milk Bill INV-{$invoice['id']}"
-                ) ?>
+                <?php if ($balanceDue > 0.009): ?>
+                    <div class="label-caps" style="color: #64748b; margin-bottom: 2px;">Scan to Pay UPI</div>
+                    <?= \App\Services\QrCodeService::renderQrTag(
+                        $settings['upi_qr_path'] ?? null,
+                        $settings['upi_id'] ?? null,
+                        $tenant['business_name'] ?? 'DoodhBee',
+                        $balanceDue,
+                        90,
+                        "Milk Bill INV-{$invoice['id']}"
+                    ) ?>
+                <?php else: ?>
+                    <div class="label-caps" style="color: #047857; margin-top: 10px;">PAID IN FULL</div>
+                <?php endif; ?>
             </td>
         </tr>
     </table>

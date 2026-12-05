@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../core/api/api_client.dart';
 import '../core/api/auth_service.dart';
 import '../core/constants/api_constants.dart';
+import '../core/utils/json_parsers.dart';
 import 'charges_screen.dart';
 import 'login_screen.dart';
 import 'product_list_screen.dart';
@@ -25,6 +26,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Map<String, dynamic>? _quota;
   Map<String, dynamic>? _user;
   bool _isLoading = false;
+  String? _errorMessage;
 
   @override
   void initState() {
@@ -33,20 +35,38 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Future<void> _loadDashboard() async {
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
 
-    final res = await _api.get(ApiConstants.dashboardStats);
-    final user = await _authService.getSavedUser();
+    try {
+      final res = await _api.get(ApiConstants.dashboardStats);
+      final user = await _authService.getSavedUser();
+      if (!mounted) return;
 
-    if (res.success && res.data != null) {
-      setState(() {
-        _stats = res.data;
-        _quota = res.data['quota'];
-        _user = user;
-      });
+      if (res.success && res.data is Map) {
+        final data = Map<String, dynamic>.from(res.data as Map);
+        setState(() {
+          _stats = data;
+          _quota = data['quota'] is Map ? Map<String, dynamic>.from(data['quota'] as Map) : null;
+          _user = user;
+        });
+      } else {
+        setState(() {
+          _user = user;
+          _errorMessage = res.error ?? 'Failed to load dashboard';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorMessage = 'Failed to parse dashboard: $e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
-
-    setState(() => _isLoading = false);
   }
 
   Future<void> _handleLogout() async {
@@ -82,12 +102,46 @@ class _DashboardScreenState extends State<DashboardScreen> {
       );
     }
 
+    if (_errorMessage != null && _stats == null) {
+      return Scaffold(
+        appBar: AppBar(
+          title: const Text('⚙️ Dashboard & Settings'),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.logout),
+              tooltip: 'Sign Out',
+              onPressed: _handleLogout,
+            ),
+          ],
+        ),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Icon(Icons.cloud_off, size: 48, color: Colors.red),
+                const SizedBox(height: 12),
+                Text(_errorMessage!, style: const TextStyle(color: Colors.red), textAlign: TextAlign.center),
+                const SizedBox(height: 16),
+                ElevatedButton.icon(
+                  onPressed: _loadDashboard,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Retry'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     final morningStats = _stats?['shifts']?['morning'] ?? {};
     final eveningStats = _stats?['shifts']?['evening'] ?? {};
     final billing = _stats?['billing_month'] ?? {};
 
-    final activeCount = _quota?['active_customers'] ?? 0;
-    final maxAllowed = _quota?['max_allowed'] ?? 5;
+    final activeCount = parseInt(_quota?['active_customers']);
+    final maxAllowed = parseInt(_quota?['max_allowed'], 5);
 
     return Scaffold(
       appBar: AppBar(
@@ -237,8 +291,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           children: [
                             const Text('🌅 Morning Shift', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFFD97706))),
                             const SizedBox(height: 6),
-                            Text('${(morningStats['total_liters'] as num?)?.toDouble() ?? 0.0} L', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900)),
-                            Text('${morningStats['delivered'] ?? 0} houses delivered', style: const TextStyle(fontSize: 10, color: Colors.black54)),
+                            Text('${parseDouble(morningStats['total_liters'])} L', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900)),
+                            Text('${parseInt(morningStats['delivered'])} houses delivered', style: const TextStyle(fontSize: 10, color: Colors.black54)),
                           ],
                         ),
                       ),
@@ -253,8 +307,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           children: [
                             const Text('🌆 Evening Shift', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF4F46E5))),
                             const SizedBox(height: 6),
-                            Text('${(eveningStats['total_liters'] as num?)?.toDouble() ?? 0.0} L', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900)),
-                            Text('${eveningStats['delivered'] ?? 0} houses delivered', style: const TextStyle(fontSize: 10, color: Colors.black54)),
+                            Text('${parseDouble(eveningStats['total_liters'])} L', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900)),
+                            Text('${parseInt(eveningStats['delivered'])} houses delivered', style: const TextStyle(fontSize: 10, color: Colors.black54)),
                           ],
                         ),
                       ),
@@ -277,7 +331,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           const Text('Total Billed:'),
-                          Text('₹${(billing['total_billed'] as num?)?.toDouble().toStringAsFixed(2) ?? '0.00'}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                          Text('₹${parseDouble(billing['total_billed']).toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold)),
                         ],
                       ),
                       const SizedBox(height: 6),
@@ -285,7 +339,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           const Text('Total Collected:'),
-                          Text('₹${(billing['total_collected'] as num?)?.toDouble().toStringAsFixed(2) ?? '0.00'}', style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF16A34A))),
+                          Text('₹${parseDouble(billing['total_collected']).toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF16A34A))),
                         ],
                       ),
                       const SizedBox(height: 6),
@@ -293,7 +347,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           const Text('Pending Balance:'),
-                          Text('₹${(billing['pending_balance'] as num?)?.toDouble().toStringAsFixed(2) ?? '0.00'}', style: const TextStyle(fontWeight: FontWeight.w900, color: Color(0xFFDC2626))),
+                          Text('₹${parseDouble(billing['pending_balance']).toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.w900, color: Color(0xFFDC2626))),
                         ],
                       ),
                     ],

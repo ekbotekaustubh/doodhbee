@@ -1,3 +1,5 @@
+import '../core/utils/json_parsers.dart';
+
 class LedgerEntry {
   final int id;
   final String type; // 'invoice' or 'payment'
@@ -21,14 +23,14 @@ class LedgerEntry {
 
   factory LedgerEntry.fromJson(Map<String, dynamic> json) {
     return LedgerEntry(
-      id: json['id'] is int ? json['id'] : int.tryParse(json['id'].toString()) ?? 0,
-      type: json['type'] ?? 'invoice',
-      date: json['date'] ?? '',
-      description: json['description'] ?? '',
-      debit: (json['debit'] as num?)?.toDouble() ?? 0.0,
-      credit: (json['credit'] as num?)?.toDouble() ?? 0.0,
-      status: json['status'] ?? '',
-      balanceAfter: (json['balance_after'] as num?)?.toDouble() ?? 0.0,
+      id: parseInt(json['id']),
+      type: json['type']?.toString() ?? 'invoice',
+      date: json['date']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+      debit: parseDouble(json['debit']),
+      credit: parseDouble(json['credit']),
+      status: json['status']?.toString() ?? '',
+      balanceAfter: parseDouble(json['balance_after']),
     );
   }
 

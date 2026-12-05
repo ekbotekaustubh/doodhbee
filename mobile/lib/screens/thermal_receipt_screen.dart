@@ -17,6 +17,7 @@ class _ThermalReceiptScreenState extends State<ThermalReceiptScreen> {
   final ApiClient _api = ApiClient();
 
   Map<String, dynamic>? _invoice;
+  Map<String, dynamic>? _summary;
   Map<String, dynamic>? _settings;
   bool _isLoading = true;
   String? _errorMessage;
@@ -33,19 +34,30 @@ class _ThermalReceiptScreenState extends State<ThermalReceiptScreen> {
       _errorMessage = null;
     });
 
-    final res = await _api.get('${ApiConstants.invoices}/${widget.invoiceId}');
+    try {
+      final res = await _api.get('${ApiConstants.invoices}/${widget.invoiceId}');
+      if (!mounted) return;
 
-    if (res.success && res.data != null) {
-      setState(() {
-        _invoice = res.data['invoice'];
-        _settings = res.data['settings'];
-        _isLoading = false;
-      });
-    } else {
-      setState(() {
-        _errorMessage = res.error ?? 'Failed to load receipt details';
-        _isLoading = false;
-      });
+      if (res.success && res.data is Map) {
+        final data = Map<String, dynamic>.from(res.data as Map);
+        setState(() {
+          _invoice = data['invoice'] is Map ? Map<String, dynamic>.from(data['invoice'] as Map) : null;
+          _summary = data['summary'] is Map ? Map<String, dynamic>.from(data['summary'] as Map) : null;
+          _settings = data['settings'] is Map ? Map<String, dynamic>.from(data['settings'] as Map) : null;
+        });
+      } else {
+        setState(() {
+          _errorMessage = res.error ?? 'Failed to load receipt details';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorMessage = 'Failed to parse receipt: $e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 
@@ -69,7 +81,12 @@ class _ThermalReceiptScreenState extends State<ThermalReceiptScreen> {
     final milkSubtotal = _toDouble(inv['milk_subtotal']);
     final chargesTotal = _toDouble(inv['additional_charges_total']);
     final taxAmount = _toDouble(inv['tax_amount']);
+    final prevBalance = _toDouble(inv['previous_balance']);
     final finalAmount = _toDouble(inv['final_amount']);
+    final paidAmount = _toDouble(_summary?['paid_amount'] ?? inv['paid_amount']);
+    final balanceDue = _summary != null && (_summary!['balance_remaining'] != null || _summary!['balance_due'] != null)
+        ? _toDouble(_summary!['balance_remaining'] ?? _summary!['balance_due'])
+        : (finalAmount - paidAmount > 0 ? finalAmount - paidAmount : 0.0);
     final upiId = _settings?['upi_id'] ?? '';
 
     final buffer = StringBuffer();
@@ -92,8 +109,15 @@ class _ThermalReceiptScreenState extends State<ThermalReceiptScreen> {
     if (taxAmount > 0) {
       buffer.writeln('GST / Taxes               ₹${taxAmount.toStringAsFixed(2)}');
     }
+    if (prevBalance > 0) {
+      buffer.writeln('Previous Due              ₹${prevBalance.toStringAsFixed(2)}');
+    }
     buffer.writeln('--------------------------------');
-    buffer.writeln('TOTAL PAYABLE:       ₹${finalAmount.toStringAsFixed(2)}');
+    buffer.writeln('TOTAL BILLED:        ₹${finalAmount.toStringAsFixed(2)}');
+    if (paidAmount > 0) {
+      buffer.writeln('PAID SO FAR:        -₹${paidAmount.toStringAsFixed(2)}');
+      buffer.writeln('BALANCE DUE:         ₹${balanceDue.toStringAsFixed(2)}');
+    }
     buffer.writeln('--------------------------------');
     if (upiId.toString().isNotEmpty) {
       buffer.writeln('Pay via UPI: $upiId');

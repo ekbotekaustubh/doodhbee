@@ -14,6 +14,7 @@ class _RouteListScreenState extends State<RouteListScreen> {
   final ApiClient _api = ApiClient();
   List<DeliveryRoute> _routes = [];
   bool _isLoading = false;
+  String? _errorMessage;
 
   @override
   void initState() {
@@ -22,24 +23,35 @@ class _RouteListScreenState extends State<RouteListScreen> {
   }
 
   Future<void> _loadRoutes() async {
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
 
-    final res = await _api.get(ApiConstants.deliveryRoutes);
+    try {
+      final res = await _api.get(ApiConstants.deliveryRoutes);
+      if (!mounted) return;
 
-    if (res.success && res.data != null) {
-      final list = (res.data as List).map((m) => DeliveryRoute.fromJson(m)).toList();
-      setState(() {
-        _routes = list;
-      });
-    } else {
+      if (res.success && res.data is List) {
+        final list = (res.data as List)
+            .whereType<Map>()
+            .map((m) => DeliveryRoute.fromJson(Map<String, dynamic>.from(m)))
+            .toList();
+        setState(() {
+          _routes = list;
+        });
+      } else {
+        setState(() => _errorMessage = res.error ?? 'Failed to load routes');
+      }
+    } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(res.error ?? 'Failed to load routes')),
-        );
+        setState(() => _errorMessage = 'Failed to parse routes: $e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
       }
     }
-
-    setState(() => _isLoading = false);
   }
 
   Future<void> _toggleRoute(DeliveryRoute route) async {
@@ -246,7 +258,18 @@ class _RouteListScreenState extends State<RouteListScreen> {
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
-          : _routes.isEmpty
+          : _errorMessage != null
+              ? Center(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(_errorMessage!, style: const TextStyle(color: Colors.red), textAlign: TextAlign.center),
+                      const SizedBox(height: 12),
+                      ElevatedButton(onPressed: _loadRoutes, child: const Text('Retry')),
+                    ],
+                  ),
+                )
+              : _routes.isEmpty
               ? Center(
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,

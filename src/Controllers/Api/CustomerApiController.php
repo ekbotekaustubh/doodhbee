@@ -106,11 +106,34 @@ final class CustomerApiController extends ApiBaseController
             ];
         }
 
+        // Fetch net balance due per customer (total billed charges - total payments)
+        $chargesRows = $this->db->fetchAll(
+            "SELECT customer_id, COALESCE(SUM(milk_subtotal + additional_charges_total + tax_amount), 0) AS total_billed
+             FROM invoices WHERE tenant_id = ? GROUP BY customer_id",
+            [$tenantId]
+        );
+        $billedMap = [];
+        foreach ($chargesRows as $cr) {
+            $billedMap[(int)$cr['customer_id']] = (float)$cr['total_billed'];
+        }
+
+        $paidRows = $this->db->fetchAll(
+            "SELECT customer_id, COALESCE(SUM(amount), 0) AS total_paid
+             FROM payments WHERE tenant_id = ? GROUP BY customer_id",
+            [$tenantId]
+        );
+        $paidMap = [];
+        foreach ($paidRows as $pr) {
+            $paidMap[(int)$pr['customer_id']] = (float)$pr['total_paid'];
+        }
+
         foreach ($customers as &$c) {
             $cid = (int)$c['id'];
             $c['subscriptions'] = $subsMap[$cid] ?? [];
             $c['total_daily_quantity'] = array_sum(array_column($c['subscriptions'], 'default_quantity'));
+            $c['balance_due'] = max(0.0, round(($billedMap[$cid] ?? 0.0) - ($paidMap[$cid] ?? 0.0), 2));
         }
+        unset($c);
 
         $quota = $this->quotaService->getTenantQuota($tenantId);
 

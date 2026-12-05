@@ -1,3 +1,5 @@
+import '../core/utils/json_parsers.dart';
+
 class DeliveryItem {
   final int? localId;
   final int? serverId;
@@ -39,23 +41,23 @@ class DeliveryItem {
 
   factory DeliveryItem.fromMap(Map<String, dynamic> map) {
     return DeliveryItem(
-      localId: map['local_id'],
-      serverId: map['server_id'],
-      customerId: map['customer_id'] ?? 0,
-      customerName: map['customer_name'] ?? 'Customer',
-      customerPhone: map['customer_phone'] ?? '',
-      address: map['address'] ?? '',
-      routeName: map['route_name'] ?? 'Main Route',
-      productId: map['product_id'] ?? 1,
-      productName: map['product_name'] ?? 'Fresh Milk',
-      unit: map['unit'] ?? 'L',
-      deliveryDate: map['delivery_date'] ?? '',
-      shift: map['shift'] ?? 'morning',
-      quantity: (map['quantity'] as num?)?.toDouble() ?? 0.0,
-      status: map['status'] ?? 'pending',
-      notes: map['notes'] ?? '',
-      isOnLeave: map['is_on_leave'] == 1 || map['is_on_leave'] == true,
-      synced: map['synced'] == 1,
+      localId: parseNullableInt(map['local_id']),
+      serverId: parseNullableInt(map['server_id']),
+      customerId: parseInt(map['customer_id']),
+      customerName: map['customer_name']?.toString() ?? 'Customer',
+      customerPhone: map['customer_phone']?.toString() ?? '',
+      address: map['address']?.toString() ?? '',
+      routeName: map['route_name']?.toString() ?? 'Main Route',
+      productId: parseInt(map['product_id'], 1),
+      productName: map['product_name']?.toString() ?? 'Fresh Milk',
+      unit: map['unit']?.toString() ?? 'L',
+      deliveryDate: map['delivery_date']?.toString() ?? '',
+      shift: map['shift']?.toString() ?? 'morning',
+      quantity: parseDouble(map['quantity']),
+      status: map['status']?.toString() ?? 'pending',
+      notes: map['notes']?.toString() ?? '',
+      isOnLeave: parseBool(map['is_on_leave']),
+      synced: parseBool(map['synced']),
     );
   }
 

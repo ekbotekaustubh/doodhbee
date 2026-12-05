@@ -1,3 +1,5 @@
+import '../core/utils/json_parsers.dart';
+
 class DeliveryRoute {
   final int id;
   final int tenantId;
@@ -22,16 +24,17 @@ class DeliveryRoute {
   });
 
   factory DeliveryRoute.fromJson(Map<String, dynamic> json) {
+    final name = json['name']?.toString() ?? '';
     return DeliveryRoute(
-      id: json['id'] ?? 0,
-      tenantId: json['tenant_id'] ?? 0,
-      name: json['name'] ?? '',
-      description: json['description'],
-      sortOrder: json['sort_order'] ?? 0,
-      isActive: json['is_active'] == true || json['is_active'] == 1,
-      customerCount: (json['customer_count'] as num?)?.toInt() ?? 0,
-      activeCustomerCount: (json['active_customer_count'] as num?)?.toInt() ?? 0,
-      isDefault: json['is_default'] == true || json['name'] == 'Main Route',
+      id: parseInt(json['id']),
+      tenantId: parseInt(json['tenant_id']),
+      name: name,
+      description: json['description']?.toString(),
+      sortOrder: parseInt(json['sort_order']),
+      isActive: parseBool(json['is_active'], true),
+      customerCount: parseInt(json['customer_count']),
+      activeCustomerCount: parseInt(json['active_customer_count']),
+      isDefault: parseBool(json['is_default']) || name == 'Main Route',
     );
   }
 

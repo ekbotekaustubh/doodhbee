@@ -92,6 +92,9 @@ return function (Router $router): void {
     $router->post('/customers/{id}', [CustomerController::class, 'update'], ['tenant']);
     $router->get('/customers/{id}/milk-card', [CustomerController::class, 'milkCardView'], ['tenant']);
     $router->post('/customers/{id}/milk-card', [CustomerController::class, 'saveMilkCard'], ['tenant']);
+    $router->get('/customers/{id}/ledger', [CustomerController::class, 'ledgerView'], ['tenant']);
+    $router->post('/customers/{id}/payment', [CustomerController::class, 'recordPayment'], ['tenant']);
+    $router->post('/customers/{id}/payment/{payment_id}/delete', [CustomerController::class, 'deletePayment'], ['tenant']);
     $router->post('/customers/{id}/leaves', [CustomerController::class, 'addLeave'], ['tenant']);
     $router->post('/customers/{id}/leaves/{leave_id}/delete', [CustomerController::class, 'deleteLeave'], ['tenant']);
 
@@ -104,6 +107,7 @@ return function (Router $router): void {
     $router->get('/invoices/{id}/thermal', [InvoiceController::class, 'printThermal'], ['tenant']);
     $router->get('/invoices/{id}/pdf', [InvoiceController::class, 'downloadPdf'], ['tenant']);
     $router->post('/invoices/{id}/payment', [InvoiceController::class, 'recordPayment'], ['tenant']);
+    $router->post('/invoices/{id}/payment/{payment_id}/delete', [InvoiceController::class, 'deletePayment'], ['tenant']);
     $router->get('/invoices/{id}/whatsapp', [InvoiceController::class, 'whatsappSingle'], ['tenant']);
     $router->post('/invoices/{id}/whatsapp-send', [InvoiceController::class, 'whatsappSendNow'], ['tenant']);
     $router->post('/invoices/whatsapp/bulk-queue', [InvoiceController::class, 'whatsappBulkQueue'], ['tenant']);

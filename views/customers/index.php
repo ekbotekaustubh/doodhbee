@@ -142,6 +142,11 @@
                                         🏖 On Vacation
                                     </span>
                                 <?php endif; ?>
+                                <?php if ((float)($c['balance_due'] ?? 0) > 0.009): ?>
+                                    <span class="text-xs px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-black border border-rose-300">
+                                        Due: <?= formatMoney($c['balance_due']) ?>
+                                    </span>
+                                <?php endif; ?>
                             </div>
                             <p class="text-xs text-slate-500 mt-0.5">
                                 <?= e($c['address']) ?> • <a href="tel:<?= e($c['phone']) ?>" class="text-blue-600 font-mono hover:underline"><?= e($c['phone']) ?></a>
@@ -169,7 +174,10 @@
                     </div>
 
                     <!-- Actions -->
-                    <div class="flex items-center gap-2 self-end md:self-center">
+                    <div class="flex items-center gap-2 self-end md:self-center flex-wrap">
+                        <a href="<?= url("/customers/{$c['id']}/ledger") ?>" class="tap-target px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold border border-emerald-200 transition flex items-center gap-1 shadow-sm">
+                            <span>📒 Ledger & Pay</span>
+                        </a>
                         <a href="<?= url("/customers/{$c['id']}/milk-card") ?>" class="tap-target px-3.5 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold border border-blue-200 transition flex items-center gap-1 shadow-sm">
                             <span>📅 Milk Card</span>
                         </a>

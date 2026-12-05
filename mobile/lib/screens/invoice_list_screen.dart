@@ -19,6 +19,7 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
 
   List<Invoice> _invoices = [];
   bool _isLoading = false;
+  String? _errorMessage;
 
   @override
   void initState() {
@@ -27,19 +28,36 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
   }
 
   Future<void> _loadInvoices() async {
-    setState(() => _isLoading = true);
-
-    final res = await _api.get(ApiConstants.invoices, queryParameters: {
-      'month': _selectedMonth,
-      'year': _selectedYear,
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
     });
 
-    if (res.success && res.data != null) {
-      final list = (res.data as List).map((m) => Invoice.fromJson(m)).toList();
-      setState(() => _invoices = list);
-    }
+    try {
+      final res = await _api.get(ApiConstants.invoices, queryParameters: {
+        'month': _selectedMonth,
+        'year': _selectedYear,
+      });
+      if (!mounted) return;
 
-    setState(() => _isLoading = false);
+      if (res.success && res.data is List) {
+        final list = (res.data as List)
+            .whereType<Map>()
+            .map((m) => Invoice.fromJson(Map<String, dynamic>.from(m)))
+            .toList();
+        setState(() => _invoices = list);
+      } else {
+        setState(() => _errorMessage = res.error ?? 'Failed to load invoices');
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorMessage = 'Failed to parse invoices: $e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
   }
 
   Future<void> _generateBatch() async {
@@ -58,19 +76,31 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
     if (confirm != true) return;
 
     setState(() => _isLoading = true);
-    final res = await _api.post(ApiConstants.invoiceBatch, data: {
-      'month': _selectedMonth,
-      'year': _selectedYear,
-    });
+    try {
+      final res = await _api.post(ApiConstants.invoiceBatch, data: {
+        'month': _selectedMonth,
+        'year': _selectedYear,
+      });
 
-    if (res.success) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Batch invoices generated successfully!')),
-      );
-      _loadInvoices();
-    } else {
-      setState(() => _isLoading = false);
+      if (res.success) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Batch invoices generated successfully!')),
+        );
+        await _loadInvoices();
+      } else {
+        setState(() => _isLoading = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(res.error ?? 'Failed to generate batch invoices.'), backgroundColor: Colors.red),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isLoading = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error generating invoices: $e'), backgroundColor: Colors.red),
+        );
+      }
     }
   }
 
@@ -159,8 +189,22 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
           Expanded(
             child: _isLoading
                 ? const Center(child: CircularProgressIndicator())
-                : _invoices.isEmpty
+                : _errorMessage != null
                     ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Text(_errorMessage!, style: const TextStyle(color: Colors.red), textAlign: TextAlign.center),
+                              const SizedBox(height: 12),
+                              ElevatedButton(onPressed: _loadInvoices, child: const Text('Retry')),
+                            ],
+                          ),
+                        ),
+                      )
+                    : _invoices.isEmpty
+                        ? Center(
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
@@ -183,20 +227,37 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                           itemCount: _invoices.length,
                           itemBuilder: (context, idx) {
                             final inv = _invoices[idx];
-                            final isPaid = inv.paymentStatus == 'paid';
+                            final isPaid = inv.isPaid;
+                            final isPartial = inv.isPartial;
+
+                            final badgeBg = isPaid
+                                ? const Color(0xFFDCFCE7)
+                                : (isPartial ? const Color(0xFFE0F2FE) : const Color(0xFFFEE2E2));
+                            final badgeColor = isPaid
+                                ? const Color(0xFF15803D)
+                                : (isPartial ? const Color(0xFF0369A1) : const Color(0xFFB91C1C));
+                            final badgeText = isPaid
+                                ? 'PAID'
+                                : (isPartial
+                                    ? 'PARTIAL • DUE ₹${inv.balanceDue.toStringAsFixed(0)}'
+                                    : 'DUE ₹${inv.balanceDue.toStringAsFixed(0)}');
 
                             return Card(
                               margin: const EdgeInsets.symmetric(vertical: 5),
                               child: ListTile(
                                 onTap: () async {
-                                  final changed = await Navigator.push(
+                                  await Navigator.push(
                                     context,
                                     MaterialPageRoute(builder: (_) => InvoiceDetailScreen(invoiceId: inv.id)),
                                   );
-                                  if (changed == true) _loadInvoices();
+                                  _loadInvoices();
                                 },
                                 title: Text(inv.customerName, style: const TextStyle(fontWeight: FontWeight.bold)),
-                                subtitle: Text('${inv.totalUnits.toStringAsFixed(1)} Units • Phone: ${inv.customerPhone}'),
+                                subtitle: Text(
+                                  inv.previousBalance > 0
+                                      ? '${inv.totalUnits.toStringAsFixed(1)} Units • Prev Due: ₹${inv.previousBalance.toStringAsFixed(0)}'
+                                      : '${inv.totalUnits.toStringAsFixed(1)} Units • Phone: ${inv.customerPhone}',
+                                ),
                                 trailing: Column(
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   crossAxisAlignment: CrossAxisAlignment.end,
@@ -208,15 +269,15 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                                     Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                       decoration: BoxDecoration(
-                                        color: isPaid ? const Color(0xFFDCFCE7) : const Color(0xFFFEE2E2),
+                                        color: badgeBg,
                                         borderRadius: BorderRadius.circular(6),
                                       ),
                                       child: Text(
-                                        isPaid ? 'PAID' : 'DUE ₹${inv.balanceDue.toStringAsFixed(0)}',
+                                        badgeText,
                                         style: TextStyle(
                                           fontSize: 10,
                                           fontWeight: FontWeight.bold,
-                                          color: isPaid ? const Color(0xFF15803D) : const Color(0xFFB91C1C),
+                                          color: badgeColor,
                                         ),
                                       ),
                                     ),

@@ -98,6 +98,7 @@ class _DeliveryScreenState extends State<DeliveryScreen> {
         _routes = routesSet.toList();
       }
 
+      if (!mounted) return;
       setState(() {
         _items = items;
         final totalPages = (_items.length / _perPage).ceil();
@@ -107,7 +108,9 @@ class _DeliveryScreenState extends State<DeliveryScreen> {
       });
     } catch (_) {
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 

@@ -393,25 +393,54 @@ runApiTest("API Invoicing: Single & Batch Generation & WhatsApp Sharing", functi
 }, $passed, $failed);
 
 // ==========================================
-// TEST 9: Payments & Customer Ledger
+// TEST 9: Partial Payments, Overpayment Guard, Void & Customer Ledger
 // ==========================================
-runApiTest("API Payments: Recording & Customer Chronological Ledger", function() use (&$tenantToken, &$newCustomerId, &$generatedInvoiceId) {
-    // 1. Record payment against invoice
+runApiTest("API Payments: Partial Payment, Overpayment Block, Void & Chronological Ledger", function() use (&$tenantToken, &$newCustomerId, &$generatedInvoiceId) {
+    // 0. Fetch invoice balance before payment
+    $resInv = callApi('GET', "/api/invoices/{$generatedInvoiceId}", [], $tenantToken);
+    $finalAmt = (float)($resInv['body']['data']['summary']['final_amount'] ?? 0.0);
+    if ($finalAmt <= 10.0) {
+        throw new \Exception("Expected generated invoice final_amount > 10, got {$finalAmt}");
+    }
+    $partialAmt = round($finalAmt / 2, 2);
+    $expectedRemaining = round($finalAmt - $partialAmt, 2);
+
+    // 1. Overpayment must be rejected (422)
+    $resOver = callApi('POST', '/api/payments', [
+        'customer_id' => $newCustomerId,
+        'invoice_id' => $generatedInvoiceId,
+        'amount' => round($finalAmt + 50.00, 2),
+        'payment_date' => date('Y-m-d'),
+        'payment_method' => 'upi',
+    ], $tenantToken);
+    if ($resOver['status'] !== 422) {
+        throw new \Exception("Overpayment should be rejected with 422, got {$resOver['status']}: " . json_encode($resOver));
+    }
+
+    // 2. Record partial payment against invoice
     $resPay = callApi('POST', '/api/payments', [
         'customer_id' => $newCustomerId,
         'invoice_id' => $generatedInvoiceId,
-        'amount' => 500.00,
+        'amount' => $partialAmt,
         'payment_date' => date('Y-m-d'),
         'payment_method' => 'upi',
         'reference_no' => 'UPI-TEST-123456',
-        'notes' => 'Received via PhonePe'
+        'notes' => 'Partial payment via PhonePe'
     ], $tenantToken);
 
     if ($resPay['status'] !== 201 || empty($resPay['body']['data']['id'])) {
-        throw new \Exception("Payment recording failed: " . json_encode($resPay));
+        throw new \Exception("Partial payment recording failed: " . json_encode($resPay));
+    }
+    $paymentId = (int)$resPay['body']['data']['id'];
+
+    // Verify invoice status is 'partial' and balance_remaining updated
+    $resInvAfter = callApi('GET', "/api/invoices/{$generatedInvoiceId}", [], $tenantToken);
+    $summaryAfter = $resInvAfter['body']['data']['summary'] ?? [];
+    if (($summaryAfter['status'] ?? '') !== 'partial' || abs((float)($summaryAfter['balance_remaining'] ?? -1) - $expectedRemaining) > 0.01) {
+        throw new \Exception("Invoice partial status/balance mismatch: " . json_encode($summaryAfter));
     }
 
-    // 2. Fetch customer ledger
+    // 3. Fetch customer ledger
     $resLedger = callApi('GET', "/api/customers/{$newCustomerId}/ledger", [], $tenantToken);
     if ($resLedger['status'] !== 200 || empty($resLedger['body']['data']['ledger'])) {
         throw new \Exception("Customer ledger failed");
@@ -420,14 +449,35 @@ runApiTest("API Payments: Recording & Customer Chronological Ledger", function()
     $ledgerEntries = $resLedger['body']['data']['ledger'];
     $hasPayment = false;
     foreach ($ledgerEntries as $entry) {
-        if ($entry['type'] === 'payment' && (float)$entry['credit'] === 500.00) {
+        if ($entry['type'] === 'payment' && abs((float)$entry['credit'] - $partialAmt) < 0.01) {
             $hasPayment = true;
             break;
         }
     }
     if (!$hasPayment) {
-        throw new \Exception("Payment credit entry not found in customer ledger");
+        throw new \Exception("Partial payment credit entry not found in customer ledger");
     }
+
+    // 4. Void / delete payment and verify status reverts to 'unpaid'
+    $resVoid = callApi('DELETE', "/api/payments/{$paymentId}", [], $tenantToken);
+    if ($resVoid['status'] !== 200) {
+        throw new \Exception("Payment void failed: " . json_encode($resVoid));
+    }
+    $resInvVoid = callApi('GET', "/api/invoices/{$generatedInvoiceId}", [], $tenantToken);
+    if (($resInvVoid['body']['data']['summary']['status'] ?? '') !== 'unpaid') {
+        throw new \Exception("Invoice status should revert to unpaid after voiding payment");
+    }
+
+    // Re-record partial payment for clean downstream ledger/state
+    callApi('POST', '/api/payments', [
+        'customer_id' => $newCustomerId,
+        'invoice_id' => $generatedInvoiceId,
+        'amount' => $partialAmt,
+        'payment_date' => date('Y-m-d'),
+        'payment_method' => 'upi',
+        'reference_no' => 'UPI-TEST-123456',
+        'notes' => 'Partial payment via PhonePe'
+    ], $tenantToken);
 }, $passed, $failed);
 
 // ==========================================

@@ -37,14 +37,18 @@ class _StaffListScreenState extends State<StaffListScreen> {
   Future<void> _loadStaffAndRoutes() async {
     setState(() => _isLoading = true);
 
-    final staffRes = await _api.get(ApiConstants.staff);
-    final routeRes = await _api.get(ApiConstants.deliveryRoutes);
+    try {
+      final staffRes = await _api.get(ApiConstants.staff);
+      final routeRes = await _api.get(ApiConstants.deliveryRoutes);
+      if (!mounted) return;
 
-    if (staffRes.success && staffRes.data != null) {
-      final list = (staffRes.data as List).map((m) => StaffMember.fromJson(m)).toList();
-      setState(() => _staff = list);
-    } else {
-      if (mounted) {
+      if (staffRes.success && staffRes.data is List) {
+        final list = (staffRes.data as List)
+            .whereType<Map>()
+            .map((m) => StaffMember.fromJson(Map<String, dynamic>.from(m)))
+            .toList();
+        setState(() => _staff = list);
+      } else {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(staffRes.error ?? 'Failed to load staff roster'),
@@ -52,14 +56,28 @@ class _StaffListScreenState extends State<StaffListScreen> {
           ),
         );
       }
-    }
 
-    if (routeRes.success && routeRes.data != null) {
-      final routes = (routeRes.data as List).map((m) => DeliveryRoute.fromJson(m)).toList();
-      setState(() => _routes = routes);
+      if (routeRes.success && routeRes.data is List) {
+        final routes = (routeRes.data as List)
+            .whereType<Map>()
+            .map((m) => DeliveryRoute.fromJson(Map<String, dynamic>.from(m)))
+            .toList();
+        setState(() => _routes = routes);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error loading staff: $e'),
+            backgroundColor: const Color(0xFFDC2626),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
-
-    setState(() => _isLoading = false);
   }
 
   Future<void> _toggleStaff(StaffMember member) async {
