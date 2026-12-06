@@ -99,6 +99,9 @@ return function (Router $router): void {
     // 4. Customers
     $router->get('/api/customers', [CustomerApiController::class, 'index'], ['api.tenant']);
     $router->get('/api/customers/routes', [CustomerApiController::class, 'routes'], ['api.tenant']);
+    $router->get('/api/customers/sample-csv', [CustomerApiController::class, 'sampleCsv'], ['api.tenant']);
+    $router->get('/api/customers/export-csv', [CustomerApiController::class, 'exportCsv'], ['api.tenant']);
+    $router->post('/api/customers/import', [CustomerApiController::class, 'importCsv'], ['api.tenant']);
     $router->get('/api/customers/{id}', [CustomerApiController::class, 'show'], ['api.tenant']);
     $router->post('/api/customers', [CustomerApiController::class, 'store'], ['api.tenant']);
     $router->put('/api/customers/{id}', [CustomerApiController::class, 'update'], ['api.tenant']);

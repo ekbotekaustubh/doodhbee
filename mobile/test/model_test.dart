@@ -302,6 +302,9 @@ void main() {
     test('Month-fill and customer month-deliveries endpoints are defined', () {
       expect(ApiConstants.deliveryMonthFill, '/deliveries/month-fill');
       expect(ApiConstants.customerMonthDeliveries(42), '/customers/42/month-deliveries');
+      expect(ApiConstants.customerSampleCsv, '/customers/sample-csv');
+      expect(ApiConstants.customerExportCsv, '/customers/export-csv');
+      expect(ApiConstants.customerImportCsv, '/customers/import');
     });
   });
 

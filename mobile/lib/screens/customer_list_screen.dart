@@ -3,6 +3,7 @@ import '../core/api/api_client.dart';
 import '../core/constants/api_constants.dart';
 import '../core/utils/json_parsers.dart';
 import '../models/customer.dart';
+import 'customer_csv_import_screen.dart';
 import 'customer_form_screen.dart';
 import 'customer_leave_screen.dart';
 import 'customer_ledger_screen.dart';
@@ -66,25 +67,85 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
     }
   }
 
+  Future<void> _openAddCustomer() async {
+    final activeCount = parseInt(_quota?['active_customers'], _customers.where((c) => c.status == 'active').length);
+    final maxAllowed = parseInt(_quota?['max_allowed'], 5);
+    final canAdd = _quota == null ? true : parseBool(_quota?['can_add'], activeCount < maxAllowed);
+    final remainingSlots = _quota == null ? 1 : parseInt(_quota?['remaining_slots'], maxAllowed - activeCount);
+
+    if (!canAdd || remainingSlots <= 0) {
+      final isExpired = parseBool(_quota?['is_expired']);
+      final planName = _quota?['plan_name']?.toString() ?? 'Free';
+      final goUpgrade = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(isExpired ? '⚠️ Subscription Expired' : '⚡ Customer Quota Reached'),
+          content: Text(
+            isExpired
+                ? 'Your $planName subscription expired and reverted to the free limit ($activeCount/$maxAllowed active). Renew or upgrade to add more active customers.'
+                : 'You have reached the $maxAllowed active customer limit on your $planName plan. Upgrade your plan to add more customers.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(isExpired ? 'Renew / Upgrade' : 'View Plans ⚡'),
+            ),
+          ],
+        ),
+      );
+
+      if (goUpgrade == true && mounted) {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const SubscriptionScreen()),
+        );
+        _loadCustomers();
+      }
+      return;
+    }
+
+    final added = await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => CustomerFormScreen(quota: _quota)),
+    );
+    if (added == true) _loadCustomers();
+  }
+
+  Future<void> _openCsvImport() async {
+    final changed = await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => CustomerCsvImportScreen(initialQuota: _quota)),
+    );
+    if (changed == true) _loadCustomers();
+  }
+
   @override
   Widget build(BuildContext context) {
     final activeCount = parseInt(_quota?['active_customers'], _customers.where((c) => c.status == 'active').length);
     final maxAllowed = parseInt(_quota?['max_allowed'], 5);
+    final remainingSlots = (_quota?['remaining_slots'] != null)
+        ? parseInt(_quota?['remaining_slots'])
+        : (maxAllowed - activeCount).clamp(0, maxAllowed);
+    final isExpired = parseBool(_quota?['is_expired']);
+    final isAtLimit = !parseBool(_quota?['can_add'], activeCount < maxAllowed) || remainingSlots <= 0;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('👥 Customers & Roster'),
         actions: [
           IconButton(
+            icon: const Icon(Icons.upload_file_outlined),
+            tooltip: 'Import / Export CSV',
+            onPressed: _openCsvImport,
+          ),
+          IconButton(
             icon: const Icon(Icons.add),
             tooltip: 'Add Customer',
-            onPressed: () async {
-              final added = await Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const CustomerFormScreen()),
-              );
-              if (added == true) _loadCustomers();
-            },
+            onPressed: _openAddCustomer,
           ),
         ],
       ),
@@ -93,14 +154,20 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
           // Quota Usage Banner
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            color: const Color(0xFFEFF6FF),
+            color: (isExpired || isAtLimit) ? const Color(0xFFFEF2F2) : const Color(0xFFEFF6FF),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Expanded(
                   child: Text(
-                    'Plan Quota: $activeCount / $maxAllowed Customers (${maxAllowed - activeCount} free slots)',
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF1E40AF)),
+                    isExpired
+                        ? 'Subscription Expired: $activeCount / $maxAllowed Active ($remainingSlots left)'
+                        : 'Plan Quota: $activeCount / $maxAllowed Customers ($remainingSlots free slots)',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12,
+                      color: (isExpired || isAtLimit) ? const Color(0xFF991B1B) : const Color(0xFF1E40AF),
+                    ),
                   ),
                 ),
                 InkWell(
@@ -114,12 +181,12 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF0284C7),
+                      color: (isExpired || isAtLimit) ? const Color(0xFFDC2626) : const Color(0xFF0284C7),
                       borderRadius: BorderRadius.circular(6),
                     ),
-                    child: const Text(
-                      'Upgrade ⚡',
-                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white),
+                    child: Text(
+                      isExpired ? 'Renew ⚡' : 'Upgrade ⚡',
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white),
                     ),
                   ),
                 ),
@@ -203,7 +270,7 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
                                     if (val == 'edit') {
                                       final updated = await Navigator.push(
                                         context,
-                                        MaterialPageRoute(builder: (_) => CustomerFormScreen(customer: c)),
+                                        MaterialPageRoute(builder: (_) => CustomerFormScreen(customer: c, quota: _quota)),
                                       );
                                       if (updated == true) _loadCustomers();
                                     } else if (val == 'vacation') {

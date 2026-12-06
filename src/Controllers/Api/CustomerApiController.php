@@ -5,6 +5,7 @@ namespace App\Controllers\Api;
 
 use App\Core\Auth;
 use App\Core\Request;
+use App\Services\CustomerCsvService;
 use App\Services\DeliveryService;
 use App\Services\ProductService;
 use App\Services\QuotaService;
@@ -16,6 +17,7 @@ final class CustomerApiController extends ApiBaseController
     private ProductService $productService;
     private RouteService $routeService;
     private DeliveryService $deliveryService;
+    private CustomerCsvService $csvService;
 
     public function __construct()
     {
@@ -24,6 +26,7 @@ final class CustomerApiController extends ApiBaseController
         $this->productService = new ProductService();
         $this->routeService = new RouteService();
         $this->deliveryService = new DeliveryService();
+        $this->csvService = new CustomerCsvService();
     }
 
     public function index(Request $request): void
@@ -191,6 +194,130 @@ final class CustomerApiController extends ApiBaseController
         $this->jsonSuccess($customer);
     }
 
+    private function resolveRouteId(int $tenantId, int $routeId, string $routeName, ?int $fallbackRouteId = null): int
+    {
+        if ($routeId > 0) {
+            $rCheck = $this->db->fetchOne("SELECT id FROM routes WHERE id = ? AND tenant_id = ?", [$routeId, $tenantId]);
+            if ($rCheck) {
+                return $routeId;
+            }
+            if ($fallbackRouteId !== null && $fallbackRouteId > 0) {
+                return $fallbackRouteId;
+            }
+            $mainRoute = $this->routeService->ensureDefaultRoute($tenantId);
+            return (int)$mainRoute['id'];
+        }
+
+        if ($routeName !== '') {
+            $existingRoute = $this->db->fetchOne("SELECT id FROM routes WHERE tenant_id = ? AND name = ?", [$tenantId, $routeName]);
+            if ($existingRoute) {
+                return (int)$existingRoute['id'];
+            }
+            $newR = $this->routeService->createRoute($tenantId, $routeName);
+            return (int)$newR['id'];
+        }
+
+        if ($fallbackRouteId !== null && $fallbackRouteId > 0) {
+            return $fallbackRouteId;
+        }
+
+        $mainRoute = $this->routeService->ensureDefaultRoute($tenantId);
+        return (int)$mainRoute['id'];
+    }
+
+    private function parseSubscriptionsInput(int $tenantId, mixed $subsInput, bool $fallbackCowIfEmpty): array
+    {
+        $subsList = [];
+        if (is_array($subsInput) && !empty($subsInput)) {
+            foreach ($subsInput as $sub) {
+                $pid = (int)($sub['product_id'] ?? 0);
+                $qty = (float)($sub['quantity'] ?? 0.0);
+                $rate = isset($sub['custom_rate']) && $sub['custom_rate'] !== '' && (float)$sub['custom_rate'] > 0 ? (float)$sub['custom_rate'] : null;
+                $shift = (string)($sub['shift'] ?? 'both');
+                $isActive = !isset($sub['is_active']) || !empty($sub['is_active']);
+
+                if ($pid > 0 && $qty > 0 && $isActive) {
+                    $subsList[] = [
+                        'product_id' => $pid,
+                        'quantity' => round($qty, 2),
+                        'custom_rate' => $rate,
+                        'shift' => in_array($shift, ['morning', 'evening', 'both'], true) ? $shift : 'both',
+                        'is_active' => true,
+                    ];
+                }
+            }
+        }
+
+        if (empty($subsList) && $fallbackCowIfEmpty) {
+            $this->productService->ensureDefaultProducts($tenantId);
+            $cowProd = $this->db->fetchOne("SELECT id FROM products WHERE tenant_id = ? AND code = 'cow'", [$tenantId]);
+            if ($cowProd) {
+                $subsList[] = [
+                    'product_id' => (int)$cowProd['id'],
+                    'quantity' => 1.0,
+                    'custom_rate' => null,
+                    'shift' => 'both',
+                    'is_active' => true,
+                ];
+            }
+        }
+
+        return $subsList;
+    }
+
+    private function createCustomerRecord(int $tenantId, int $routeId, string $name, string $phone, string $address, string $status, array $subsList): array
+    {
+        $newCustomerId = 0;
+        $this->db->transaction(function () use ($tenantId, $routeId, $name, $phone, $address, $status, $subsList, &$newCustomerId) {
+            $this->db->execute(
+                "INSERT INTO customers (tenant_id, route_id, name, phone, address, milk_types, status)
+                 VALUES (?, ?, ?, ?, ?, 'cow', ?)",
+                [$tenantId, $routeId, $name, $phone, $address, $status]
+            );
+            $newCustomerId = (int)$this->db->lastInsertId();
+            $this->productService->saveCustomerSubscriptions($tenantId, $newCustomerId, $subsList);
+        });
+
+        $created = $this->db->fetchOne(
+            "SELECT c.*, r.name AS route_name 
+             FROM customers c 
+             LEFT JOIN routes r ON r.id = c.route_id 
+             WHERE c.id = ? AND c.tenant_id = ?",
+            [$newCustomerId, $tenantId]
+        );
+        $created['subscriptions'] = $subsList;
+        return $created;
+    }
+
+    private function updateCustomerRecord(int $tenantId, int $id, int $routeId, string $name, string $phone, string $address, string $status, mixed $subsInput): array
+    {
+        $this->db->transaction(function () use ($tenantId, $id, $routeId, $name, $phone, $address, $status, $subsInput) {
+            $this->db->execute(
+                "UPDATE customers 
+                 SET route_id = ?, name = ?, phone = ?, address = ?, status = ?
+                 WHERE id = ? AND tenant_id = ?",
+                [$routeId, $name, $phone, $address, $status, $id, $tenantId]
+            );
+
+            if ($subsInput !== null && is_array($subsInput)) {
+                $subsList = $this->parseSubscriptionsInput($tenantId, $subsInput, false);
+                if (!empty($subsList)) {
+                    $this->productService->saveCustomerSubscriptions($tenantId, $id, $subsList);
+                }
+            }
+        });
+
+        $updated = $this->db->fetchOne(
+            "SELECT c.*, r.name AS route_name 
+             FROM customers c 
+             LEFT JOIN routes r ON r.id = c.route_id 
+             WHERE c.id = ? AND c.tenant_id = ?",
+            [$id, $tenantId]
+        );
+        $updated['subscriptions'] = $this->db->fetchAll("SELECT * FROM customer_subscriptions WHERE customer_id = ? AND tenant_id = ?", [$id, $tenantId]);
+        return $updated;
+    }
+
     public function store(Request $request): void
     {
         Auth::requireApiTenantAdmin();
@@ -205,26 +332,7 @@ final class CustomerApiController extends ApiBaseController
             $status = 'active';
         }
 
-        if ($routeId <= 0) {
-            if (!empty($routeName)) {
-                $existingRoute = $this->db->fetchOne("SELECT id FROM routes WHERE tenant_id = ? AND name = ?", [$tenantId, $routeName]);
-                if ($existingRoute) {
-                    $routeId = (int)$existingRoute['id'];
-                } else {
-                    $newR = $this->routeService->createRoute($tenantId, $routeName);
-                    $routeId = (int)$newR['id'];
-                }
-            } else {
-                $mainRoute = $this->routeService->ensureDefaultRoute($tenantId);
-                $routeId = (int)$mainRoute['id'];
-            }
-        } else {
-            $rCheck = $this->db->fetchOne("SELECT id FROM routes WHERE id = ? AND tenant_id = ?", [$routeId, $tenantId]);
-            if (!$rCheck) {
-                $mainRoute = $this->routeService->ensureDefaultRoute($tenantId);
-                $routeId = (int)$mainRoute['id'];
-            }
-        }
+        $routeId = $this->resolveRouteId($tenantId, $routeId, $routeName);
 
         $errors = $this->validate([
             'name' => $name,
@@ -249,64 +357,8 @@ final class CustomerApiController extends ApiBaseController
             );
         }
 
-        // Subscriptions payload parsing
-        $subsInput = $request->input('subscriptions', []);
-        $subsList = [];
-
-        if (is_array($subsInput) && !empty($subsInput)) {
-            foreach ($subsInput as $sub) {
-                $pid = (int)($sub['product_id'] ?? 0);
-                $qty = (float)($sub['quantity'] ?? 0.0);
-                $rate = isset($sub['custom_rate']) && $sub['custom_rate'] !== '' && (float)$sub['custom_rate'] > 0 ? (float)$sub['custom_rate'] : null;
-                $shift = (string)($sub['shift'] ?? 'both');
-                $isActive = !isset($sub['is_active']) || !empty($sub['is_active']);
-
-                if ($pid > 0 && $qty > 0 && $isActive) {
-                    $subsList[] = [
-                        'product_id' => $pid,
-                        'quantity' => round($qty, 2),
-                        'custom_rate' => $rate,
-                        'shift' => in_array($shift, ['morning', 'evening', 'both'], true) ? $shift : 'both',
-                        'is_active' => true,
-                    ];
-                }
-            }
-        }
-
-        // Fallback default cow subscription if none provided
-        if (empty($subsList)) {
-            $this->productService->ensureDefaultProducts($tenantId);
-            $cowProd = $this->db->fetchOne("SELECT id FROM products WHERE tenant_id = ? AND code = 'cow'", [$tenantId]);
-            if ($cowProd) {
-                $subsList[] = [
-                    'product_id' => (int)$cowProd['id'],
-                    'quantity' => 1.0,
-                    'custom_rate' => null,
-                    'shift' => 'both',
-                    'is_active' => true,
-                ];
-            }
-        }
-
-        $newCustomerId = 0;
-        $this->db->transaction(function () use ($tenantId, $routeId, $name, $phone, $address, $status, $subsList, &$newCustomerId) {
-            $this->db->execute(
-                "INSERT INTO customers (tenant_id, route_id, name, phone, address, milk_types, status)
-                 VALUES (?, ?, ?, ?, ?, 'cow', ?)",
-                [$tenantId, $routeId, $name, $phone, $address, $status]
-            );
-            $newCustomerId = (int)$this->db->lastInsertId();
-            $this->productService->saveCustomerSubscriptions($tenantId, $newCustomerId, $subsList);
-        });
-
-        $created = $this->db->fetchOne(
-            "SELECT c.*, r.name AS route_name 
-             FROM customers c 
-             LEFT JOIN routes r ON r.id = c.route_id 
-             WHERE c.id = ? AND c.tenant_id = ?",
-            [$newCustomerId, $tenantId]
-        );
-        $created['subscriptions'] = $subsList;
+        $subsList = $this->parseSubscriptionsInput($tenantId, $request->input('subscriptions', []), true);
+        $created = $this->createCustomerRecord($tenantId, $routeId, $name, $phone, $address, $status, $subsList);
 
         $this->jsonSuccess($created, 'Customer created successfully', 201);
     }
@@ -339,28 +391,7 @@ final class CustomerApiController extends ApiBaseController
             $status = 'active';
         }
 
-        if ($routeId <= 0) {
-            if (!empty($routeName)) {
-                $existingRoute = $this->db->fetchOne("SELECT id FROM routes WHERE tenant_id = ? AND name = ?", [$tenantId, $routeName]);
-                if ($existingRoute) {
-                    $routeId = (int)$existingRoute['id'];
-                } else {
-                    $newR = $this->routeService->createRoute($tenantId, $routeName);
-                    $routeId = (int)$newR['id'];
-                }
-            } else {
-                $routeId = (int)($customer['route_id'] ?? 0);
-                if ($routeId <= 0) {
-                    $mainRoute = $this->routeService->ensureDefaultRoute($tenantId);
-                    $routeId = (int)$mainRoute['id'];
-                }
-            }
-        } else {
-            $rCheck = $this->db->fetchOne("SELECT id FROM routes WHERE id = ? AND tenant_id = ?", [$routeId, $tenantId]);
-            if (!$rCheck) {
-                $routeId = (int)($customer['route_id'] ?? 0);
-            }
-        }
+        $routeId = $this->resolveRouteId($tenantId, $routeId, $routeName, (int)($customer['route_id'] ?? 0));
 
         $errors = $this->validate([
             'name' => $name,
@@ -385,49 +416,16 @@ final class CustomerApiController extends ApiBaseController
             );
         }
 
-        $subsInput = $request->input('subscriptions', null);
-
-        $this->db->transaction(function () use ($tenantId, $id, $routeId, $name, $phone, $address, $status, $subsInput) {
-            $this->db->execute(
-                "UPDATE customers 
-                 SET route_id = ?, name = ?, phone = ?, address = ?, status = ?
-                 WHERE id = ? AND tenant_id = ?",
-                [$routeId, $name, $phone, $address, $status, $id, $tenantId]
-            );
-
-            if ($subsInput !== null && is_array($subsInput)) {
-                $subsList = [];
-                foreach ($subsInput as $sub) {
-                    $pid = (int)($sub['product_id'] ?? 0);
-                    $qty = (float)($sub['quantity'] ?? 0.0);
-                    $rate = isset($sub['custom_rate']) && $sub['custom_rate'] !== '' && (float)$sub['custom_rate'] > 0 ? (float)$sub['custom_rate'] : null;
-                    $shift = (string)($sub['shift'] ?? 'both');
-                    $isActive = !isset($sub['is_active']) || !empty($sub['is_active']);
-
-                    if ($pid > 0 && $qty > 0 && $isActive) {
-                        $subsList[] = [
-                            'product_id' => $pid,
-                            'quantity' => round($qty, 2),
-                            'custom_rate' => $rate,
-                            'shift' => in_array($shift, ['morning', 'evening', 'both'], true) ? $shift : 'both',
-                            'is_active' => true,
-                        ];
-                    }
-                }
-                if (!empty($subsList)) {
-                    $this->productService->saveCustomerSubscriptions($tenantId, $id, $subsList);
-                }
-            }
-        });
-
-        $updated = $this->db->fetchOne(
-            "SELECT c.*, r.name AS route_name 
-             FROM customers c 
-             LEFT JOIN routes r ON r.id = c.route_id 
-             WHERE c.id = ? AND c.tenant_id = ?",
-            [$id, $tenantId]
+        $updated = $this->updateCustomerRecord(
+            $tenantId,
+            $id,
+            $routeId,
+            $name,
+            $phone,
+            $address,
+            $status,
+            $request->input('subscriptions', null)
         );
-        $updated['subscriptions'] = $this->db->fetchAll("SELECT * FROM customer_subscriptions WHERE customer_id = ? AND tenant_id = ?", [$id, $tenantId]);
 
         $this->jsonSuccess($updated, 'Customer updated successfully');
     }
@@ -531,5 +529,192 @@ final class CustomerApiController extends ApiBaseController
         }
 
         $this->jsonSuccess($sheet, 'Customer monthly milk card updated successfully.');
+    }
+
+    public function sampleCsv(Request $request): void
+    {
+        Auth::requireApiTenantAdmin();
+        $tenantId = $this->tenantId();
+        $products = $this->productService->getTenantProducts($tenantId, true);
+        $sample = $this->csvService->buildSampleCsv($products, false);
+        $quota = $this->quotaService->getTenantQuota($tenantId);
+
+        $this->jsonSuccess([
+            'filename' => 'sample_customers.csv',
+            'columns' => $sample['headers'],
+            'csv' => $sample['csv'],
+            'quota' => $quota,
+        ], 'Sample customer CSV template generated');
+    }
+
+    public function exportCsv(Request $request): void
+    {
+        Auth::requireApiTenantAdmin();
+        $tenantId = $this->tenantId();
+        $products = $this->productService->getTenantProducts($tenantId, true);
+
+        $customers = $this->db->fetchAll(
+            "SELECT c.*, r.name AS route_name 
+             FROM customers c 
+             LEFT JOIN routes r ON r.id = c.route_id 
+             WHERE c.tenant_id = ?
+             ORDER BY r.name ASC, c.name ASC",
+            [$tenantId]
+        );
+
+        $subscriptions = $this->db->fetchAll(
+            "SELECT cs.*, p.code as product_code, p.default_rate as product_default_rate,
+                    COALESCE(cs.custom_rate, p.default_rate) as effective_rate
+             FROM customer_subscriptions cs
+             JOIN products p ON p.id = cs.product_id
+             WHERE cs.tenant_id = ? AND cs.is_active = 1",
+            [$tenantId]
+        );
+
+        $subsMap = [];
+        foreach ($subscriptions as $s) {
+            $subsMap[(int)$s['customer_id']][] = $s;
+        }
+        foreach ($customers as &$c) {
+            $c['subscriptions'] = $subsMap[(int)$c['id']] ?? [];
+        }
+        unset($c);
+
+        $export = $this->csvService->buildExportCsv($customers, $products, false);
+        $dateStr = date('Y-m-d');
+
+        $this->jsonSuccess([
+            'filename' => "customers_export_{$dateStr}.csv",
+            'columns' => $export['headers'],
+            'csv' => $export['csv'],
+            'total_count' => count($customers),
+        ], 'Customer CSV export generated');
+    }
+
+    public function importCsv(Request $request): void
+    {
+        Auth::requireApiTenantAdmin();
+        $tenantId = $this->tenantId();
+
+        $csvContent = (string)$request->input('csv_content', '');
+        if ($csvContent === '') {
+            $file = $request->file('csv_file');
+            if ($file && !empty($file['tmp_name']) && ($file['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_OK) {
+                $csvContent = (string)(file_get_contents($file['tmp_name']) ?: '');
+            }
+        }
+
+        if (trim($csvContent) === '') {
+            $this->jsonError('Please provide CSV content or upload a valid CSV file.', 422, 'VALIDATION_ERROR');
+        }
+
+        $rawUpdateExisting = $request->input('update_existing', true);
+        $updateExisting = filter_var($rawUpdateExisting, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+        if ($updateExisting === null) {
+            $updateExisting = !empty($rawUpdateExisting);
+        }
+
+        $products = $this->productService->getTenantProducts($tenantId, true);
+        $existingCustomers = $this->db->fetchAll(
+            "SELECT id, phone, status FROM customers WHERE tenant_id = ?",
+            [$tenantId]
+        );
+
+        $parsed = $this->csvService->parseImportCsv($csvContent, $products, $existingCustomers, $updateExisting);
+        if (!empty($parsed['error'])) {
+            $this->jsonError((string)$parsed['error'], 422, 'VALIDATION_ERROR');
+        }
+
+        $quota = $this->quotaService->getTenantQuota($tenantId);
+        $newActiveSlotsNeeded = (int)$parsed['new_active_slots_needed'];
+        $remainingSlots = (int)($quota['remaining_slots'] ?? 0);
+
+        if ($newActiveSlotsNeeded > $remainingSlots) {
+            $planName = (string)($quota['plan_name'] ?? 'Free');
+            $activeCustomers = (int)($quota['active_customers'] ?? 0);
+            $maxAllowed = (int)($quota['max_allowed'] ?? 0);
+
+            $message = !empty($quota['is_expired'])
+                ? "Subscription expired! Your {$planName} plan reverted to the free limit ({$activeCustomers}/{$maxAllowed} active customers used, {$remainingSlots} slot(s) remaining), but this CSV requires {$newActiveSlotsNeeded} new active slot(s). Renew or upgrade your plan to import."
+                : "Customer limit reached! Your {$planName} plan allows {$maxAllowed} active customers ({$activeCustomers} used, {$remainingSlots} remaining), but this CSV requires {$newActiveSlotsNeeded} new active slot(s).";
+
+            $this->jsonError($message, 403, 'QUOTA_EXCEEDED', [
+                'quota' => $quota,
+                'required_slots' => $newActiveSlotsNeeded,
+                'upgrade_url' => '/api/subscription/upgrade',
+            ]);
+        }
+
+        $existingByPhone = $parsed['existing_by_phone'];
+        $skipReasons = $parsed['skip_reasons'];
+        $skipped = (int)$parsed['skipped'];
+        $created = 0;
+        $updated = 0;
+
+        foreach ($parsed['operations'] as $op) {
+            $phone = (string)$op['phone'];
+            $payload = $op['payload'];
+            $routeId = $this->resolveRouteId($tenantId, 0, (string)$payload['route_name']);
+            $subsList = $this->parseSubscriptionsInput($tenantId, $payload['subscriptions'], false);
+
+            if ($op['action'] === 'update' && isset($existingByPhone[$phone]['id'])) {
+                $existingId = (int)$existingByPhone[$phone]['id'];
+                $prevStatus = strtolower((string)($existingByPhone[$phone]['status'] ?? 'active'));
+                if ($prevStatus === 'inactive' && $payload['status'] === 'active' && !$this->quotaService->canCreateCustomer($tenantId)) {
+                    $quota = $this->quotaService->getTenantQuota($tenantId);
+                    $this->jsonError(
+                        "Quota reached! Created {$created} and updated {$updated} customers before hitting plan capacity.",
+                        403,
+                        'QUOTA_EXCEEDED',
+                        ['quota' => $quota, 'created' => $created, 'updated' => $updated]
+                    );
+                }
+
+                $updatedRow = $this->updateCustomerRecord(
+                    $tenantId,
+                    $existingId,
+                    $routeId,
+                    (string)$payload['name'],
+                    $phone,
+                    (string)$payload['address'],
+                    (string)$payload['status'],
+                    $subsList
+                );
+                $existingByPhone[$phone] = $updatedRow;
+                $updated++;
+            } else {
+                if ($payload['status'] === 'active' && !$this->quotaService->canCreateCustomer($tenantId)) {
+                    $quota = $this->quotaService->getTenantQuota($tenantId);
+                    $this->jsonError(
+                        "Quota reached! Created {$created} and updated {$updated} customers before hitting plan capacity.",
+                        403,
+                        'QUOTA_EXCEEDED',
+                        ['quota' => $quota, 'created' => $created, 'updated' => $updated]
+                    );
+                }
+
+                $createdRow = $this->createCustomerRecord(
+                    $tenantId,
+                    $routeId,
+                    (string)$payload['name'],
+                    $phone,
+                    (string)$payload['address'],
+                    (string)$payload['status'],
+                    $subsList
+                );
+                $existingByPhone[$phone] = $createdRow;
+                $created++;
+            }
+        }
+
+        $updatedQuota = $this->quotaService->getTenantQuota($tenantId);
+
+        $this->jsonSuccess([
+            'created' => $created,
+            'updated' => $updated,
+            'skipped' => $skipped,
+            'skip_reasons' => $skipReasons,
+            'quota' => $updatedQuota,
+        ], "Import completed: {$created} created, {$updated} updated" . ($skipped > 0 ? ", {$skipped} skipped" : ''));
     }
 }

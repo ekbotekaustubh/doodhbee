@@ -296,15 +296,47 @@
             </div>
 
             <!-- Expected Format Columns Guide -->
+            <?php
+                $importGuideCols = ['Name', 'Phone', 'Address', 'Route'];
+                $guideProducts = !empty($products) ? $products : [
+                    ['name' => 'Cow Milk', 'code' => 'cow', 'unit' => 'L'],
+                    ['name' => 'Buffalo Milk', 'code' => 'buffalo', 'unit' => 'L'],
+                ];
+                foreach ($guideProducts as $gp) {
+                    $gpCode = strtolower((string)($gp['code'] ?? ''));
+                    $gpPrefix = $gpCode === 'cow' ? 'Cow' : ($gpCode === 'buffalo' ? 'Buffalo' : trim((string)($gp['name'] ?? $gpCode)));
+                    $gpUnit = trim((string)($gp['unit'] ?? 'L'));
+                    $importGuideCols[] = $gpUnit !== '' ? "{$gpPrefix} Qty ({$gpUnit})" : "{$gpPrefix} Qty";
+                    $importGuideCols[] = "{$gpPrefix} Rate";
+                    $importGuideCols[] = "{$gpPrefix} Shift";
+                }
+                $importGuideCols[] = 'Status';
+                $remainingSlots = (int)($quota['remaining_slots'] ?? 0);
+                $maxAllowedSlots = (int)($quota['max_allowed'] ?? 0);
+                $activeSlotsUsed = (int)($quota['active_customers'] ?? 0);
+                $planLabel = (string)($quota['plan_name'] ?? 'Free');
+            ?>
+            <?php if (!empty($quota['is_expired'])): ?>
+                <div class="p-3 bg-rose-50 border border-rose-200 text-rose-900 rounded-xl text-[11px] space-y-1">
+                    <div class="font-black">⚠️ Subscription Expired (<?= e($planLabel) ?>)</div>
+                    <p>Your account reverted to the free limit (<?= $activeSlotsUsed ?>/<?= $maxAllowedSlots ?> active slots used, <?= $remainingSlots ?> remaining). You can update existing customers, or <a href="<?= url('/subscription') ?>" class="underline font-bold">renew/upgrade</a> before adding new active customers.</p>
+                </div>
+            <?php elseif ($remainingSlots <= 0): ?>
+                <div class="p-3 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl text-[11px] space-y-1">
+                    <div class="font-black">⚠️ Plan Customer Limit Reached (<?= e($planLabel) ?>)</div>
+                    <p>All <?= $maxAllowedSlots ?> active customer slots are used. You can still update existing customers or import <code>inactive</code> records, or <a href="<?= url('/subscription') ?>" class="underline font-bold">upgrade your plan</a> to add new active customers.</p>
+                </div>
+            <?php endif; ?>
+
             <div class="text-[11px] text-slate-500 bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-1">
-                <div class="font-bold text-slate-700 text-[11px]">Supported CSV Columns:</div>
+                <div class="font-bold text-slate-700 text-[11px]">Supported CSV Columns (Matches Customer Form):</div>
                 <div class="font-mono text-[10px] text-slate-600">
-                    Name, Phone, Address, Route, Cow Qty (L), Cow Rate, Buffalo Qty (L), Buffalo Rate, Status
+                    <?= e(implode(', ', $importGuideCols)) ?>
                 </div>
                 <div class="text-[10px] text-slate-500 pt-1">
-                    • <strong>Quantities:</strong> Fill Cow Qty / Buffalo Qty for milks taken (leave blank if none).<br>
-                    • <strong>Rates:</strong> Leave blank to automatically use your default product catalog rate.<br>
-                    • Active quota: <strong><?= $quota['remaining_slots'] ?> remaining slots</strong> on your plan.
+                    • <strong>Quantities:</strong> Fill Qty for products taken (at least one product Qty &gt; 0 per row; leave unused blank).<br>
+                    • <strong>Rates &amp; Shifts:</strong> Leave Rate blank for default catalog rate. Shift accepts <code>both</code>, <code>morning</code>, or <code>evening</code> (defaults to <code>both</code>).<br>
+                    • <strong>Subscription Quota (<?= e($planLabel) ?>):</strong> <strong><?= $remainingSlots ?> remaining slot(s)</strong> (<?= $activeSlotsUsed ?> / <?= $maxAllowedSlots ?> active used).
                 </div>
             </div>
 

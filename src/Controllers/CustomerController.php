@@ -8,6 +8,7 @@ use App\Core\Auth;
 use App\Core\Request;
 use App\Core\Response;
 use App\Core\View;
+use App\Services\CustomerCsvService;
 
 final class CustomerController
 {
@@ -298,31 +299,35 @@ final class CustomerController
         Response::redirect(url("/customers/{$customerId}/edit"));
     }
 
+    private function getCsvProducts(bool $activeOnly = true): array
+    {
+        $prodRes = ApiClient::get('/api/products', ['active_only' => $activeOnly]);
+        $products = $prodRes['data'] ?? [];
+        if (empty($products)) {
+            return [
+                ['id' => 0, 'name' => 'Cow Milk', 'code' => 'cow', 'unit' => 'L', 'default_rate' => 60.00],
+                ['id' => 0, 'name' => 'Buffalo Milk', 'code' => 'buffalo', 'unit' => 'L', 'default_rate' => 70.00],
+            ];
+        }
+        return $products;
+    }
+
     public function sampleCsv(Request $request): void
     {
+        Auth::requireTenantAdmin();
+        $products = $this->getCsvProducts(true);
+        $sample = (new CustomerCsvService())->buildSampleCsv($products, true);
+
         while (ob_get_level() > 0) {
             ob_end_clean();
         }
 
-        $filename = "sample_customers.csv";
         header('Content-Type: text/csv; charset=utf-8');
-        header('Content-Disposition: attachment; filename="' . $filename . '"');
+        header('Content-Disposition: attachment; filename="sample_customers.csv"');
         header('Pragma: no-cache');
         header('Expires: 0');
 
-        $out = fopen('php://output', 'w');
-        fwrite($out, "\xEF\xBB\xBF"); // UTF-8 BOM
-
-        fputcsv($out, [
-            'Name', 'Phone', 'Address', 'Route',
-            'Cow Qty (L)', 'Cow Rate', 'Buffalo Qty (L)', 'Buffalo Rate', 'Status'
-        ], ',', '"', "\\");
-
-        fputcsv($out, ['Aarav Sharma', '9822011111', 'Flat 101, Gokul Heights', 'Green Valley Route', '2.00', '65.00', '', '', 'active'], ',', '"', "\\");
-        fputcsv($out, ['Priya Verma', '9822022222', 'B-204, Sunrise Residency', 'Green Valley Route', '', '', '1.50', '75.00', 'active'], ',', '"', "\\");
-        fputcsv($out, ['Rajesh Gupta', '9822033333', 'House #14, Civil Lines', 'North City Route', '1.00', '65.00', '2.00', '75.00', 'active'], ',', '"', "\\");
-
-        fclose($out);
+        echo $sample['csv'];
         exit;
     }
 
@@ -342,6 +347,8 @@ final class CustomerController
             'milk_type' => $milkType,
         ]);
         $customers = $res['data'] ?? [];
+        $products = $this->getCsvProducts(true);
+        $export = (new CustomerCsvService())->buildExportCsv($customers, $products, true);
 
         while (ob_get_level() > 0) {
             ob_end_clean();
@@ -355,42 +362,7 @@ final class CustomerController
         header('Pragma: no-cache');
         header('Expires: 0');
 
-        $out = fopen('php://output', 'w');
-        fwrite($out, "\xEF\xBB\xBF"); // UTF-8 BOM
-
-        fputcsv($out, [
-            'ID', 'Name', 'Phone', 'Address', 'Route',
-            'Cow Qty (L)', 'Cow Rate', 'Buffalo Qty (L)', 'Buffalo Rate', 'Status', 'Created Date'
-        ], ',', '"', "\\");
-
-        foreach ($customers as $c) {
-            $subs = $c['subscriptions'] ?? [];
-            $cowSub = null;
-            $bufSub = null;
-            foreach ($subs as $s) {
-                if (($s['product_code'] ?? '') === 'cow') {
-                    $cowSub = $s;
-                } elseif (($s['product_code'] ?? '') === 'buffalo') {
-                    $bufSub = $s;
-                }
-            }
-
-            fputcsv($out, [
-                $c['id'],
-                $c['name'],
-                $c['phone'],
-                $c['address'] ?? '',
-                $c['route_name'] ?? 'Main Route',
-                $cowSub ? number_format((float)$cowSub['default_quantity'], 2, '.', '') : '',
-                $cowSub ? number_format((float)($cowSub['effective_rate'] ?? $cowSub['custom_rate'] ?? 0), 2, '.', '') : '',
-                $bufSub ? number_format((float)$bufSub['default_quantity'], 2, '.', '') : '',
-                $bufSub ? number_format((float)($bufSub['effective_rate'] ?? $bufSub['custom_rate'] ?? 0), 2, '.', '') : '',
-                $c['status'],
-                substr((string)($c['created_at'] ?? ''), 0, 10)
-            ], ',', '"', "\\");
-        }
-
-        fclose($out);
+        echo $export['csv'];
         exit;
     }
 
@@ -401,107 +373,49 @@ final class CustomerController
         if (!$file || empty($file['tmp_name']) || $file['error'] !== UPLOAD_ERR_OK) {
             Auth::flash('error', 'Please select a valid CSV file to upload.');
             Response::redirect(url('/customers'));
+            return;
         }
 
-        $prodRes = ApiClient::get('/api/products', ['active_only' => true]);
-        $products = $prodRes['data'] ?? [];
-        $prodMap = [];
-        foreach ($products as $p) {
-            $prodMap[$p['code']] = (int)$p['id'];
-        }
-
-        $handle = fopen($file['tmp_name'], 'r');
-        if (!$handle) {
-            Auth::flash('error', 'Unable to read the uploaded CSV file.');
+        $csvContent = file_get_contents($file['tmp_name']);
+        if ($csvContent === false || trim($csvContent) === '') {
+            Auth::flash('error', 'Uploaded CSV file is empty or unreadable.');
             Response::redirect(url('/customers'));
+            return;
         }
 
-        // Strip UTF-8 BOM
-        $bomCheck = fread($handle, 3);
-        if ($bomCheck !== "\xEF\xBB\xBF") {
-            rewind($handle);
+        $updateExisting = !empty($request->post('update_existing'));
+        $res = ApiClient::post('/api/customers/import', [
+            'csv_content' => $csvContent,
+            'update_existing' => $updateExisting,
+        ]);
+
+        $data = is_array($res['data'] ?? null) ? $res['data'] : [];
+        $skipReasons = $data['skip_reasons'] ?? [];
+        if (!empty($skipReasons) && is_array($skipReasons)) {
+            $preview = array_slice($skipReasons, 0, 5);
+            $extra = count($skipReasons) - count($preview);
+            $notice = implode('; ', $preview) . ($extra > 0 ? " (and {$extra} more)" : '');
+            Auth::flash('import_skipped', $notice);
         }
 
-        $header = fgetcsv($handle, null, ',', '"', "\\");
-        if (!$header || empty($header)) {
-            fclose($handle);
-            Auth::flash('error', 'Uploaded CSV file is empty.');
-            Response::redirect(url('/customers'));
-        }
-
-        // Map column indexes
-        $colMap = [];
-        foreach ($header as $idx => $rawCol) {
-            $clean = preg_replace('/[^a-z0-9]/', '', strtolower(trim((string)$rawCol)));
-            if (in_array($clean, ['name', 'customername', 'fullname'], true)) $colMap['name'] = $idx;
-            elseif (in_array($clean, ['phone', 'mobile', 'phonenumber'], true)) $colMap['phone'] = $idx;
-            elseif (in_array($clean, ['address', 'deliveryaddress'], true)) $colMap['address'] = $idx;
-            elseif (in_array($clean, ['route', 'routename'], true)) $colMap['route'] = $idx;
-            elseif (in_array($clean, ['cowqtyl', 'cowqty', 'cowmilkqty'], true)) $colMap['cow_qty'] = $idx;
-            elseif (in_array($clean, ['cowrate', 'cowrateperunit'], true)) $colMap['cow_rate'] = $idx;
-            elseif (in_array($clean, ['buffaloqtyl', 'buffaloqty', 'buffalomilkqty'], true)) $colMap['buf_qty'] = $idx;
-            elseif (in_array($clean, ['buffalorate', 'buffalorateperunit'], true)) $colMap['buf_rate'] = $idx;
-            elseif (in_array($clean, ['status'], true)) $colMap['status'] = $idx;
-        }
-
-        $imported = 0;
-        $skipped = 0;
-        $quotaFull = false;
-
-        while (($row = fgetcsv($handle, null, ',', '"', "\\")) !== false) {
-            if (empty(array_filter($row))) continue;
-
-            $name = trim((string)($row[$colMap['name'] ?? 0] ?? ''));
-            $phone = preg_replace('/[^0-9]/', '', (string)($row[$colMap['phone'] ?? 1] ?? ''));
-            if (empty($name) || empty($phone)) {
-                $skipped++;
-                continue;
+        if (!empty($res['success'])) {
+            $created = (int)($data['created'] ?? 0);
+            $updated = (int)($data['updated'] ?? 0);
+            $skipped = (int)($data['skipped'] ?? 0);
+            $parts = [];
+            if ($created > 0 || $updated === 0) {
+                $parts[] = "{$created} created";
             }
-
-            $address = trim((string)($row[$colMap['address'] ?? -1] ?? ''));
-            $route = trim((string)($row[$colMap['route'] ?? -1] ?? 'Main Route'));
-            $status = strtolower(trim((string)($row[$colMap['status'] ?? -1] ?? 'active'))) === 'inactive' ? 'inactive' : 'active';
-
-            $subs = [];
-            $cowQty = isset($colMap['cow_qty']) ? (float)($row[$colMap['cow_qty']] ?? 0) : 0.0;
-            $cowRate = isset($colMap['cow_rate']) && $row[$colMap['cow_rate']] !== '' ? (float)$row[$colMap['cow_rate']] : null;
-            if ($cowQty > 0 && isset($prodMap['cow'])) {
-                $subs[] = ['product_id' => $prodMap['cow'], 'quantity' => $cowQty, 'custom_rate' => $cowRate, 'shift' => 'both'];
+            if ($updated > 0) {
+                $parts[] = "{$updated} updated";
             }
-
-            $bufQty = isset($colMap['buf_qty']) ? (float)($row[$colMap['buf_qty']] ?? 0) : 0.0;
-            $bufRate = isset($colMap['buf_rate']) && $row[$colMap['buf_rate']] !== '' ? (float)$row[$colMap['buf_rate']] : null;
-            if ($bufQty > 0 && isset($prodMap['buffalo'])) {
-                $subs[] = ['product_id' => $prodMap['buffalo'], 'quantity' => $bufQty, 'custom_rate' => $bufRate, 'shift' => 'both'];
-            }
-
-            // Create customer via REST API
-            $createRes = ApiClient::post('/api/customers', [
-                'name' => $name,
-                'phone' => $phone,
-                'address' => $address,
-                'route_name' => empty($route) ? 'Main Route' : $route,
-                'status' => $status,
-                'subscriptions' => $subs,
-            ]);
-
-            if ($createRes['status'] === 201 || $createRes['success']) {
-                $imported++;
-            } elseif ($createRes['status'] === 403) {
-                $quotaFull = true;
-                $skipped++;
-                break;
-            } else {
-                $skipped++;
-            }
-        }
-        fclose($handle);
-
-        if ($quotaFull) {
-            Auth::flash('error', "Quota reached! Successfully imported {$imported} customers before hitting plan capacity.");
+            $summary = implode(', ', $parts);
+            Auth::flash('success', "Import completed: {$summary}." . ($skipped > 0 ? " ({$skipped} skipped)" : ''));
+        } elseif (($res['status'] ?? 0) === 403) {
+            Auth::flash('error', $res['error'] ?? 'Customer limit reached for your current subscription plan.');
             Auth::flash('paywall', 'limit_reached');
         } else {
-            Auth::flash('success', "Import completed: {$imported} customers created." . ($skipped > 0 ? " ({$skipped} skipped)" : ""));
+            Auth::flash('error', $res['error'] ?? 'Failed to import CSV.');
         }
 
         Response::redirect(url('/customers'));

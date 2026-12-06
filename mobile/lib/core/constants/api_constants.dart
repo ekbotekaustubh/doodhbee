@@ -16,6 +16,9 @@ class ApiConstants {
 
   static const String customers = '/customers';
   static const String routes = '/customers/routes';
+  static const String customerSampleCsv = '/customers/sample-csv';
+  static const String customerExportCsv = '/customers/export-csv';
+  static const String customerImportCsv = '/customers/import';
   static const String deliveryRoutes = '/routes';
 
   static const String deliveries = '/deliveries';
