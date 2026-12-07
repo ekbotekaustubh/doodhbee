@@ -318,16 +318,23 @@ final class CustomerController
         $products = $this->getCsvProducts(true);
         $sample = (new CustomerCsvService())->buildSampleCsv($products, true);
 
-        while (ob_get_level() > 0) {
-            ob_end_clean();
+        if (!defined('DOODHBEE_TEST_RUNNER') || !DOODHBEE_TEST_RUNNER) {
+            while (ob_get_level() > 0) {
+                ob_end_clean();
+            }
         }
 
-        header('Content-Type: text/csv; charset=utf-8');
-        header('Content-Disposition: attachment; filename="sample_customers.csv"');
-        header('Pragma: no-cache');
-        header('Expires: 0');
+        if (!headers_sent()) {
+            header('Content-Type: text/csv; charset=utf-8');
+            header('Content-Disposition: attachment; filename="sample_customers.csv"');
+            header('Pragma: no-cache');
+            header('Expires: 0');
+        }
 
         echo $sample['csv'];
+        if (defined('DOODHBEE_TEST_RUNNER') && DOODHBEE_TEST_RUNNER) {
+            return;
+        }
         exit;
     }
 
@@ -350,19 +357,26 @@ final class CustomerController
         $products = $this->getCsvProducts(true);
         $export = (new CustomerCsvService())->buildExportCsv($customers, $products, true);
 
-        while (ob_get_level() > 0) {
-            ob_end_clean();
+        if (!defined('DOODHBEE_TEST_RUNNER') || !DOODHBEE_TEST_RUNNER) {
+            while (ob_get_level() > 0) {
+                ob_end_clean();
+            }
         }
 
         $dateStr = date('Y-m-d');
         $filename = "customers_export_{$dateStr}.csv";
 
-        header('Content-Type: text/csv; charset=utf-8');
-        header('Content-Disposition: attachment; filename="' . $filename . '"');
-        header('Pragma: no-cache');
-        header('Expires: 0');
+        if (!headers_sent()) {
+            header('Content-Type: text/csv; charset=utf-8');
+            header('Content-Disposition: attachment; filename="' . $filename . '"');
+            header('Pragma: no-cache');
+            header('Expires: 0');
+        }
 
         echo $export['csv'];
+        if (defined('DOODHBEE_TEST_RUNNER') && DOODHBEE_TEST_RUNNER) {
+            return;
+        }
         exit;
     }
 

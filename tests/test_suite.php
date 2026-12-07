@@ -1367,6 +1367,1105 @@ runTest("Partial Payments, Carry-Forward Dues & Payment Void Reconciliation", fu
     }
 }, $passed, $failed);
 
+// TEST 22: All Domain Enums Coverage
+runTest("Domain Enums (ChargeType, DeliveryShift, DeliveryStatus, MilkType, PaymentMethod, PaymentStatus)", function () {
+    foreach (\App\Enums\ChargeType::cases() as $case) {
+        if ($case->label() === '' || $case->shortLabel() === '' || $case->description() === '') {
+            throw new \Exception("ChargeType metadata empty for {$case->value}");
+        }
+    }
+    foreach (\App\Enums\DeliveryShift::cases() as $case) {
+        if ($case->label() === '' || $case->icon() === '') {
+            throw new \Exception("DeliveryShift metadata empty for {$case->value}");
+        }
+    }
+    foreach (\App\Enums\DeliveryStatus::cases() as $case) {
+        if ($case->label() === '' || $case->badgeClass() === '' || $case->icon() === '') {
+            throw new \Exception("DeliveryStatus metadata empty for {$case->value}");
+        }
+    }
+    foreach (\App\Enums\MilkType::cases() as $case) {
+        if ($case->label() === '' || $case->icon() === '' || $case->badgeClass() === '') {
+            throw new \Exception("MilkType metadata empty for {$case->value}");
+        }
+    }
+    if (count(\App\Enums\MilkType::options()) !== 2) {
+        throw new \Exception("MilkType::options() count mismatch");
+    }
+    foreach (\App\Enums\PaymentMethod::cases() as $case) {
+        if ($case->label() === '') {
+            throw new \Exception("PaymentMethod label empty for {$case->value}");
+        }
+    }
+    foreach (\App\Enums\PaymentStatus::cases() as $case) {
+        if ($case->label() === '' || $case->badgeClass() === '') {
+            throw new \Exception("PaymentStatus metadata empty for {$case->value}");
+        }
+    }
+}, $passed, $failed);
+
+// TEST 23: Global Helpers & Calendar Matrix Coverage
+runTest("Global Helpers (env, formatDate, url, asset, assetDataUri, milk helpers, buildCalendarMatrix)", function () {
+    if (env('APP_NAME', 'DoodhBee') === '') {
+        throw new \Exception("env() helper returned empty APP_NAME");
+    }
+    if (!is_bool(isDemoMode())) {
+        throw new \Exception("isDemoMode() must return bool");
+    }
+    if (e('<script>') !== '&lt;script&gt;') {
+        throw new \Exception("e() escaping failed");
+    }
+    if (formatMoney(1234.5) !== '₹1,234.50') {
+        throw new \Exception("formatMoney failed");
+    }
+    if (formatDate(null) !== '-' || formatDate('not-a-date') !== '-' || formatDate('2026-11-05') !== '05 Nov 2026') {
+        throw new \Exception("formatDate failed");
+    }
+    $_SERVER['SCRIPT_NAME'] = '/index.php';
+    $_SERVER['REQUEST_URI'] = '/customers';
+    if (!str_contains(url('/'), '/') || !str_contains(url('/customers'), '/customers')) {
+        throw new \Exception("url() helper failed");
+    }
+    if (!str_contains(asset('public/css/app.css'), 'css/app.css')) {
+        throw new \Exception("asset() helper failed");
+    }
+    if (assetDataUri('nonexistent_asset_xyz.png') !== '') {
+        throw new \Exception("assetDataUri() should return empty string for missing file");
+    }
+    // Find an existing asset in public/ if present
+    $publicLogo = dirname(__DIR__) . '/public/images/doodhbee-logo.png';
+    if (file_exists($publicLogo)) {
+        $uri = assetDataUri('images/doodhbee-logo.png');
+        $uri2 = assetDataUri('public/images/doodhbee-logo.png');
+        if (!str_starts_with($uri, 'data:image/png;base64,') || $uri !== $uri2) {
+            throw new \Exception("assetDataUri() failed for existing image");
+        }
+    }
+    if (!isActiveRoute('/customers') || isActiveRoute('/invoices')) {
+        throw new \Exception("isActiveRoute() mismatch");
+    }
+    if (parseMilkTypes('') !== ['cow'] || parseMilkTypes('cow, buffalo') !== ['cow', 'buffalo']) {
+        throw new \Exception("parseMilkTypes() failed");
+    }
+    $badges = formatMilkTypesBadge('cow,buffalo,goat');
+    if (!str_contains($badges, 'Cow') || !str_contains($badges, 'Buffalo') || !str_contains($badges, 'Goat')) {
+        throw new \Exception("formatMilkTypesBadge() failed");
+    }
+    if (formatMilkTypeText('cow,buffalo,goat') !== 'Cow Milk & Buffalo Milk & Goat Milk') {
+        throw new \Exception("formatMilkTypeText() failed");
+    }
+
+    // Dynamic calendar matrix
+    $dyn = buildCalendarMatrix([
+        'itemized_deliveries' => [
+            ['date' => '2026-11-01', 'shift' => 'morning', 'status' => 'delivered', 'quantity' => 2.5, 'notes' => 'Extra'],
+            ['date' => '2026-11-02', 'shift' => 'morning', 'status' => 'skipped', 'quantity' => 0, 'notes' => 'Away'],
+            ['date' => '2026-11-03', 'shift' => 'morning', 'status' => 'leave', 'quantity' => 0, 'notes' => 'Vacation'],
+        ],
+    ], 2026, 11);
+    if ($dyn['days_in_month'] !== 30 || $dyn['matrix'][1]['status'] !== 'delivered' || $dyn['matrix'][2]['status'] !== 'skipped' || $dyn['matrix'][3]['status'] !== 'leave' || $dyn['matrix'][4]['status'] !== 'unrecorded') {
+        throw new \Exception("Dynamic buildCalendarMatrix failed");
+    }
+    // Precomputed calendar matrix passthrough
+    $pre = buildCalendarMatrix([
+        'calendar_matrix' => $dyn['matrix'],
+        'first_day_of_week' => $dyn['first_day_of_week'],
+        'days_in_month' => 30,
+    ], 2026, 11);
+    if ($pre['days_in_month'] !== 30 || count($pre['matrix']) !== 30) {
+        throw new \Exception("Precomputed buildCalendarMatrix failed");
+    }
+}, $passed, $failed);
+
+// TEST 24: CustomerCsvService (Sample, Export, Header Mapping & Import Validation)
+runTest("CustomerCsvService: Sample, Export & Import Parsing/Validation", function () {
+    $csvSvc = new \App\Services\CustomerCsvService();
+    $products = [
+        ['id' => 1, 'name' => 'Cow Milk', 'code' => 'cow', 'unit' => 'L', 'default_rate' => 60.0],
+        ['id' => 2, 'name' => 'Buffalo Milk', 'code' => 'buffalo', 'unit' => 'L', 'default_rate' => 70.0],
+        ['id' => 3, 'name' => 'Paneer', 'code' => 'paneer', 'unit' => 'kg', 'default_rate' => 400.0],
+    ];
+
+    if ($csvSvc->getProductCsvPrefix($products[0]) !== 'Cow' || $csvSvc->getProductCsvPrefix($products[1]) !== 'Buffalo' || $csvSvc->getProductCsvPrefix($products[2]) !== 'Paneer') {
+        throw new \Exception("getProductCsvPrefix failed");
+    }
+    if ($csvSvc->normalizeShift('m') !== 'morning' || $csvSvc->normalizeShift('pm') !== 'evening' || $csvSvc->normalizeShift('both') !== 'both') {
+        throw new \Exception("normalizeShift failed");
+    }
+
+    $sample = $csvSvc->buildSampleCsv($products, true);
+    if (!str_starts_with($sample['csv'], "\xEF\xBB\xBF") || !str_contains($sample['csv'], 'Aarav Sharma')) {
+        throw new \Exception("buildSampleCsv failed");
+    }
+    $singleSample = $csvSvc->buildSampleCsv([$products[0]], false);
+    if (!str_contains($singleSample['csv'], '60.00')) {
+        throw new \Exception("Single-product buildSampleCsv failed");
+    }
+
+    $export = $csvSvc->buildExportCsv([
+        [
+            'id' => 10,
+            'name' => 'Test Export User',
+            'phone' => '9822099999',
+            'address' => 'Flat 1',
+            'route_name' => 'Main Route',
+            'status' => 'active',
+            'created_at' => '2026-11-01 10:00:00',
+            'subscriptions' => [
+                ['product_id' => 1, 'product_code' => 'cow', 'default_quantity' => 2.0, 'effective_rate' => 65.0, 'shift' => 'morning'],
+            ],
+        ],
+    ], $products, false);
+    if (!str_contains($export['csv'], 'Test Export User') || !str_contains($export['csv'], '65.00')) {
+        throw new \Exception("buildExportCsv failed");
+    }
+
+    // Error cases
+    $emptyRes = $csvSvc->parseImportCsv('', $products, [], false);
+    if (empty($emptyRes['error'])) {
+        throw new \Exception("Empty CSV should return error");
+    }
+    $badHeaderRes = $csvSvc->parseImportCsv("ColA,ColB\n1,2\n", $products, [], false);
+    if (empty($badHeaderRes['error'])) {
+        throw new \Exception("Missing Name/Phone header should return error");
+    }
+
+    // Valid + skip + update cases
+    $csvInput = "\xEF\xBB\xBFName,Phone,Address,Route,Cow Qty (L),Cow Rate,Cow Shift,Status\n"
+        . ",9822000001,Addr,Route,1,60,morning,active\n"
+        . "No Qty User,9822000002,Addr,Route,0,60,morning,active\n"
+        . "Existing Inactive,9822000003,Addr,Route,1.5,65,am,active\n"
+        . "Brand New User,9822000004,Addr,,2.0,68,pm,active\n";
+    $existing = [
+        ['id' => 55, 'phone' => '9822000003', 'status' => 'inactive'],
+    ];
+
+    $skipDupRes = $csvSvc->parseImportCsv($csvInput, $products, $existing, false);
+    if ($skipDupRes['skipped'] !== 3 || count($skipDupRes['operations']) !== 1 || $skipDupRes['new_active_slots_needed'] !== 1) {
+        throw new \Exception("parseImportCsv skip-dup failed: " . json_encode($skipDupRes));
+    }
+
+    $updateRes = $csvSvc->parseImportCsv($csvInput, $products, $existing, true);
+    if ($updateRes['skipped'] !== 2 || count($updateRes['operations']) !== 2 || $updateRes['new_active_slots_needed'] !== 2) {
+        throw new \Exception("parseImportCsv update-existing failed: " . json_encode($updateRes));
+    }
+}, $passed, $failed);
+
+// TEST 25: QrCodeService, PdfExportService & MailService Coverage
+runTest("QrCodeService, PdfExportService & MailService", function () {
+    $upi = \App\Services\QrCodeService::buildUpiUri('dairy@upi', 'Krishna Dairy', 500.5, 'Nov Bill');
+    if (!str_contains($upi, 'pa=dairy@upi') || !str_contains($upi, 'am=500.50')) {
+        throw new \Exception("buildUpiUri failed");
+    }
+    $tagCustom = \App\Services\QrCodeService::renderQrTag('images/doodhbee-logo.png', null, 'Krishna', 100);
+    $tagNative = \App\Services\QrCodeService::renderQrTag(null, 'dairy@upi', 'Krishna', 100);
+    $tagEmpty = \App\Services\QrCodeService::renderQrTag(null, null, 'Krishna', 100);
+    if (!str_contains($tagCustom, '<img') || !str_contains($tagNative, 'data:image/') || !str_contains($tagEmpty, 'No UPI QR Configured')) {
+        throw new \Exception("renderQrTag branches failed");
+    }
+
+    // PdfExportService
+    $html = '<html><body><h1>Invoice</h1><img src="/images/doodhbee-logo.png" /><img src="https://example.com/x.png" /></body></html>';
+    $inlined = \App\Services\PdfExportService::inlineLocalImages($html, dirname(__DIR__));
+    if (!str_contains($inlined, 'https://example.com/x.png')) {
+        throw new \Exception("inlineLocalImages altered remote URL");
+    }
+    $a4Bytes = \App\Services\PdfExportService::renderPdfBytes('<html><body><p>A4 PDF</p></body></html>', 'A4');
+    $t80Bytes = \App\Services\PdfExportService::renderPdfBytes('<html><body><p>80mm</p></body></html>', 'thermal80');
+    $t58Bytes = \App\Services\PdfExportService::renderPdfBytes('<html><body><p>58mm</p></body></html>', 'thermal58');
+    if (!str_starts_with($a4Bytes, '%PDF-') || !str_starts_with($t80Bytes, '%PDF-') || !str_starts_with($t58Bytes, '%PDF-')) {
+        throw new \Exception("PdfExportService did not generate valid PDF bytes");
+    }
+
+    // MailService
+    $mail = new \App\Services\MailService();
+    $badMail = $mail->send('invalid-email', 'User', 'Subj', '<p>Hi</p>');
+    if ($badMail['success'] !== false || $badMail['status'] !== 'skipped') {
+        throw new \Exception("MailService should reject invalid email");
+    }
+    $okMail = $mail->send('test@example.com', 'User', 'Subj', '<p>Hi</p>');
+    if ($okMail['success'] !== true) {
+        throw new \Exception("MailService test mode send failed");
+    }
+    $refBuild = new \ReflectionMethod($mail, 'buildMimeMessage');
+    $refBuild->setAccessible(true);
+    $mime = $refBuild->invoke($mail, 'from@example.com', 'From', 'to@example.com', 'To', 'Subj', '<p>Body</p>', [
+        ['filename' => 'bill.pdf', 'content' => '%PDF-1.4', 'mime' => 'application/pdf'],
+    ]);
+    if (empty($mime['headers']) || !str_contains($mime['body'], 'bill.pdf')) {
+        throw new \Exception("MailService::buildMimeMessage failed");
+    }
+    $refSmtp = new \ReflectionMethod($mail, 'sendViaSmtp');
+    $refSmtp->setAccessible(true);
+    $smtpFail = $refSmtp->invoke($mail, '127.0.0.1', 59999, 'tls', 'u', 'p', 'a@b.com', 'c@d.com', $mime['headers'], $mime['body']);
+    if ($smtpFail['success'] !== false || $smtpFail['status'] !== 'failed') {
+        throw new \Exception("MailService::sendViaSmtp unreachable port should fail gracefully");
+    }
+}, $passed, $failed);
+
+// TEST 26: ProductService, RouteService & StaffService Edge Cases
+runTest("ProductService, RouteService & StaffService CRUD and Guard Coverage", function () use ($db) {
+    $prodSvc = new \App\Services\ProductService();
+    $routeSvc = new \App\Services\RouteService();
+    $staffSvc = new \App\Services\StaffService();
+
+    $pId1 = $prodSvc->createProduct(1, 'Unit Test Curd', 'ut_curd_' . time(), 'kg', 90.0, 99);
+    $pId2 = $prodSvc->createProduct(1, 'Unit Test Ghee', '', 'L', 650.0, 100);
+    $createdRouteId = 0;
+    $createdStaffId = 0;
+    $tmpCustId = 0;
+
+    try {
+        if (!$prodSvc->toggleProduct(1, $pId1) || $prodSvc->toggleProduct(1, 9999999)) {
+            throw new \Exception("ProductService::toggleProduct failed");
+        }
+        // Hard delete product without subscriptions
+        $prodSvc->deleteProduct(1, $pId2);
+
+        // Create temporary customer and test legacy sync + soft-delete of subscribed product
+        $mainRoute = $routeSvc->ensureDefaultRoute(1);
+        $db->execute(
+            "INSERT INTO customers (tenant_id, route_id, name, phone, milk_types, status)
+             VALUES (1, ?, 'Legacy Sync Cust', '9800000123', 'cow,buffalo', 'active')",
+            [(int)$mainRoute['id']]
+        );
+        $tmpCustId = (int)$db->lastInsertId();
+        $legacySubs = $prodSvc->getCustomerSubscriptions(1, $tmpCustId);
+        if (count($legacySubs) < 2) {
+            throw new \Exception("Legacy cow,buffalo sync failed");
+        }
+        // Test buffalo-only legacy sync
+        $db->execute("DELETE FROM customer_subscriptions WHERE customer_id = ?", [$tmpCustId]);
+        $db->execute("UPDATE customers SET milk_types = 'buffalo' WHERE id = ?", [$tmpCustId]);
+        $bufSubs = $prodSvc->getCustomerSubscriptions(1, $tmpCustId);
+        if (count($bufSubs) !== 1 || $bufSubs[0]['product_code'] !== 'buffalo') {
+            throw new \Exception("Legacy buffalo sync failed");
+        }
+        // Subscribe to pId1 then deleteProduct -> soft deactivate
+        $prodSvc->saveCustomerSubscriptions(1, $tmpCustId, [
+            ['product_id' => $pId1, 'quantity' => 1.0, 'shift' => 'morning', 'is_active' => true],
+        ]);
+        $prodSvc->deleteProduct(1, $pId1);
+        $softDeleted = $db->fetchOne("SELECT is_active FROM products WHERE id = ?", [$pId1]);
+        if ((int)$softDeleted['is_active'] !== 0) {
+            throw new \Exception("Subscribed product delete should soft-deactivate");
+        }
+
+        // RouteService guards & CRUD
+        $route = $routeSvc->createRoute(1, 'Unit Test Route ' . time(), 'Desc');
+        $createdRouteId = (int)$route['id'];
+        $fetched = $routeSvc->getRouteById($createdRouteId, 1);
+        if (!$fetched || $routeSvc->getRouteById(9999999, 1) !== null) {
+            throw new \Exception("RouteService::getRouteById mismatch");
+        }
+        $updated = $routeSvc->updateRoute($createdRouteId, 1, $route['name'] . ' Edited', 'New Desc', 5);
+        if ($updated['sort_order'] != 5) {
+            throw new \Exception("RouteService::updateRoute failed");
+        }
+        $toggled = $routeSvc->toggleRoute($createdRouteId, 1);
+        if ($toggled['is_active'] !== false) {
+            throw new \Exception("RouteService::toggleRoute failed");
+        }
+        foreach ([
+            fn() => $routeSvc->createRoute(1, ''),
+            fn() => $routeSvc->createRoute(1, 'Main Route'),
+            fn() => $routeSvc->updateRoute(9999999, 1, 'X'),
+            fn() => $routeSvc->updateRoute($createdRouteId, 1, ''),
+            fn() => $routeSvc->updateRoute($createdRouteId, 1, 'Main Route'),
+            fn() => $routeSvc->toggleRoute(9999999, 1),
+            fn() => $routeSvc->deleteRoute(9999999, 1),
+        ] as $badCall) {
+            $threw = false;
+            try { $badCall(); } catch (\Throwable) { $threw = true; }
+            if (!$threw) throw new \Exception("Expected RouteService guard exception");
+        }
+        $mainRoute = $routeSvc->ensureDefaultRoute(1);
+        $threwMain = false;
+        try { $routeSvc->deleteRoute((int)$mainRoute['id'], 1); } catch (\InvalidArgumentException) { $threwMain = true; }
+        if (!$threwMain) throw new \Exception("Main Route deletion must be blocked");
+
+        $routeSvc->deleteRoute($createdRouteId, 1);
+        $createdRouteId = 0;
+
+        // StaffService guards & CRUD
+        $staff = $staffSvc->createStaff(1, 'Unit Staff', '9811122233', 'pass1234', 9999999, 'invalid_role', 'staff@ut.test');
+        $createdStaffId = (int)$staff['id'];
+        $staffSvc->updateStaff($createdStaffId, 1, 'Unit Staff 2', '9811122233', 'pass5678', null, 'admin', 'staff2@ut.test');
+        $staffSvc->toggleStaff($createdStaffId, 1);
+        foreach ([
+            fn() => $staffSvc->createStaff(1, '', '9811122234', 'pass1234'),
+            fn() => $staffSvc->createStaff(1, 'A', '123', 'pass1234'),
+            fn() => $staffSvc->createStaff(1, 'A', '9811122234', '12'),
+            fn() => $staffSvc->updateStaff(9999999, 1, 'A', '9811122234'),
+            fn() => $staffSvc->updateStaff($createdStaffId, 1, '', '9811122234'),
+            fn() => $staffSvc->updateStaff($createdStaffId, 1, 'A', '123'),
+            fn() => $staffSvc->updateStaff($createdStaffId, 1, 'A', '9811122234', '12'),
+            fn() => $staffSvc->toggleStaff(9999999, 1),
+            fn() => $staffSvc->deleteStaff(9999999, 1),
+        ] as $badStaff) {
+            $threw = false;
+            try { $badStaff(); } catch (\Throwable) { $threw = true; }
+            if (!$threw) throw new \Exception("Expected StaffService guard exception");
+        }
+        $staffSvc->deleteStaff($createdStaffId, 1);
+        $createdStaffId = 0;
+    } finally {
+        if ($createdStaffId > 0) $db->execute("DELETE FROM tenant_users WHERE id = ?", [$createdStaffId]);
+        if ($createdRouteId > 0) $db->execute("DELETE FROM routes WHERE id = ?", [$createdRouteId]);
+        if ($tmpCustId > 0) {
+            $db->execute("DELETE FROM customer_subscriptions WHERE customer_id = ?", [$tmpCustId]);
+            $db->execute("DELETE FROM customers WHERE id = ?", [$tmpCustId]);
+        }
+        $db->execute("DELETE FROM customer_subscriptions WHERE product_id IN (?, ?)", [$pId1, $pId2]);
+        $db->execute("DELETE FROM products WHERE id IN (?, ?)", [$pId1, $pId2]);
+    }
+}, $passed, $failed);
+
+// TEST 27: QuotaService Plans, Capacity Blocks, Renewals & RazorpayService Signatures
+runTest("QuotaService (Plans, Blocks, Renewals) & RazorpayService Signatures", function () use ($db, $quotaService) {
+    $quotaService->ensureDefaultPlans();
+    $plans = $quotaService->getPlans(false);
+    $freePlan = $quotaService->getFreePlan();
+    $starterPlan = $quotaService->getPlanByCode('starter');
+    if (empty($plans) || !$freePlan || !$starterPlan || $quotaService->getPlanById(9999999) !== null) {
+        throw new \Exception("QuotaService plan lookup failed");
+    }
+
+    // Create & toggle a temporary plan
+    $tmpPlan = $quotaService->savePlan([
+        'name' => 'Unit Test Plan',
+        'code' => 'ut_plan_' . time(),
+        'customer_limit' => 250,
+        'monthly_price' => 350,
+        'yearly_price' => 3500,
+        'description' => 'Temp plan',
+        'is_active' => 1,
+    ]);
+    $tmpPlanId = (int)$tmpPlan['id'];
+    try {
+        $quotaService->savePlan([
+            'name' => 'Unit Test Plan Updated',
+            'customer_limit' => 260,
+            'monthly_price' => 360,
+            'yearly_price' => 3600,
+        ], $tmpPlanId);
+        $toggled = $quotaService->togglePlan($tmpPlanId);
+        if ($toggled['is_active'] !== false) {
+            throw new \Exception("togglePlan failed");
+        }
+        $threwFree = false;
+        try { $quotaService->togglePlan((int)$freePlan['id']); } catch (\InvalidArgumentException) { $threwFree = true; }
+        if (!$threwFree) throw new \Exception("Free plan toggle should fail");
+
+        // Temporary tenant for block purchases & renewals
+        $db->execute(
+            "INSERT INTO tenants (business_name, owner_name, phone, email, password_hash, status)
+             VALUES ('Quota UT Dairy', 'UT Owner', '9800000999', 'quotaut@example.com', 'hash', 'active')"
+        );
+        $tmpTenantId = (int)$db->lastInsertId();
+        try {
+            $q1 = $quotaService->upgradeCapacity($tmpTenantId, 1, 'monthly');
+            if ($q1['purchased_blocks'] !== 1) {
+                throw new \Exception("First block purchase failed");
+            }
+            $q2 = $quotaService->upgradeCapacity($tmpTenantId, 1, 'yearly');
+            if ($q2['purchased_blocks'] !== 2) {
+                throw new \Exception("Additive block purchase failed");
+            }
+            $threwZero = false;
+            try { $quotaService->upgradeCapacity($tmpTenantId, 0); } catch (\InvalidArgumentException) { $threwZero = true; }
+            if (!$threwZero) throw new \Exception("Zero blocks should fail");
+            $growthPlan = $quotaService->getPlanByCode('growth');
+            $q3 = $quotaService->applyPlanSubscription($tmpTenantId, (int)$growthPlan['id'], 'monthly');
+            $q4 = $quotaService->renewSubscription($tmpTenantId, 'monthly');
+            if ($q3['payment_status'] !== 'active' || $q4['payment_status'] !== 'active') {
+                throw new \Exception("renewSubscription failed");
+            }
+        } finally {
+            $db->execute("DELETE FROM subscription_invoices WHERE tenant_id = ?", [$tmpTenantId]);
+            $db->execute("DELETE FROM tenant_subscriptions WHERE tenant_id = ?", [$tmpTenantId]);
+            $db->execute("DELETE FROM tenants WHERE id = ?", [$tmpTenantId]);
+        }
+    } finally {
+        $db->execute("DELETE FROM subscription_plans WHERE id = ?", [$tmpPlanId]);
+    }
+
+    // RazorpayService signature & webhook validation
+    $rzp = new \App\Services\RazorpayService($db, $quotaService);
+    $pub = $rzp->getPublicConfig();
+    if (!array_key_exists('configured', $pub)) {
+        throw new \Exception("Razorpay getPublicConfig failed");
+    }
+    if ($rzp->verifyPaymentSignature('', 'p', 's') !== false || $rzp->verifyWebhookSignature('body', '') !== false) {
+        throw new \Exception("Razorpay empty signature check should return false");
+    }
+}, $passed, $failed);
+
+// TEST 28: Core Framework (Env, RateLimiter, Request, Response, Router, View, Bootstrap, Database)
+runTest("Core Framework Components (Env, RateLimiter, Request, Response, Router, View, Bootstrap)", function () use ($db) {
+    // Env custom temp .env file
+    $tmpDir = sys_get_temp_dir() . '/doodhbee_env_test_' . getmypid();
+    @mkdir($tmpDir, 0755, true);
+    file_put_contents($tmpDir . '/.env', "# Comment\nMALFORMED_LINE\nUT_STR=\"hello world\"\nUT_INLINE=abc # inline\nUT_BOOL=true\nUT_NULL=null\nUT_EMPTY=empty\n");
+    \App\Core\Env::load($tmpDir);
+    if (\App\Core\Env::get('UT_STR') !== 'hello world' || \App\Core\Env::get('UT_BOOL') !== true || \App\Core\Env::get('UT_NULL') !== null || \App\Core\Env::get('UT_EMPTY') !== '') {
+        throw new \Exception("Env parsing failed");
+    }
+    @unlink($tmpDir . '/.env');
+    @rmdir($tmpDir);
+    \App\Core\Env::load();
+
+    // RateLimiter
+    $rlKey = 'ut_rl_' . getmypid();
+    \App\Core\RateLimiter::reset($rlKey);
+    $c0 = \App\Core\RateLimiter::check($rlKey, 2, 60);
+    if ($c0['limited'] !== false || $c0['remaining'] !== 2) {
+        throw new \Exception("RateLimiter initial check failed");
+    }
+    \App\Core\RateLimiter::hit($rlKey, 60);
+    \App\Core\RateLimiter::hit($rlKey, 60);
+    $c2 = \App\Core\RateLimiter::check($rlKey, 2, 60);
+    if ($c2['limited'] !== true || $c2['remaining'] !== 0) {
+        throw new \Exception("RateLimiter limit trigger failed");
+    }
+    \App\Core\RateLimiter::reset($rlKey);
+
+    // Response intercept mode (json, redirect, html, error)
+    \App\Core\Response::beginIntercept();
+    if (!\App\Core\Response::isIntercepting()) {
+        throw new \Exception("Response should be in intercept mode");
+    }
+    try { \App\Core\Response::json(['ok' => true], 201, ['X-Test' => '1']); } catch (\App\Core\HttpResponseException) {}
+    $dJson = \App\Core\Response::getInterceptedData();
+    \App\Core\Response::redirect('/target', 301);
+    $dRedir = \App\Core\Response::getInterceptedData();
+    \App\Core\Response::html('<p>Hi</p>', 200, ['X-Html' => '1']);
+    $dHtml = \App\Core\Response::getInterceptedData();
+    \App\Core\Response::error('Bad input', 422);
+    $dErr = \App\Core\Response::getInterceptedData();
+    \App\Core\Response::endIntercept();
+    if ($dJson['status'] !== 201 || $dRedir['redirect'] !== '/target' || $dHtml['html'] !== '<p>Hi</p>' || $dErr['status'] !== 422) {
+        throw new \Exception("Response intercept mode failed");
+    }
+
+    // Request methods & path resolution
+    $_SERVER['REQUEST_METHOD'] = 'POST';
+    $_SERVER['REQUEST_URI'] = '/doodhbee/index.php/customers/42';
+    $_SERVER['SCRIPT_NAME'] = '/doodhbee/index.php';
+    $_SERVER['HTTP_HX_REQUEST'] = 'true';
+    $_SERVER['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest';
+    $_POST = ['foo' => 'bar'];
+    $_GET = ['page' => '2'];
+    $req = new \App\Core\Request();
+    if (!$req->isPost() || $req->isGet() || !$req->isHtmx() || !$req->isAjax() || $req->get('page') !== '2' || $req->post('foo') !== 'bar' || $req->input('page') !== '2' || !$req->has('foo') || $req->file('missing') !== null || $req->server('SCRIPT_NAME') !== '/doodhbee/index.php') {
+        throw new \Exception("Request accessors failed");
+    }
+    $intReq = \App\Core\Request::createInternal('GET', '/api/test', ['a' => 1], 'tok123');
+    if (!$intReq->isInternal() || !$intReq->hasBearerToken() || $intReq->json('x', 'def') !== 'def') {
+        throw new \Exception("Request::createInternal failed");
+    }
+    unset($_SERVER['HTTP_HX_REQUEST'], $_SERVER['HTTP_X_REQUESTED_WITH'], $_SERVER['HTTP_AUTHORIZATION']);
+
+    // Router methods & CSRF & 404
+    $router = new \App\Core\Router();
+    $hitRoute = false;
+    $router->put('/ut/{id}', function (\App\Core\Request $r, array $p) use (&$hitRoute) {
+        $hitRoute = ($p['id'] === '99');
+    });
+    $router->patch('/ut/{id}', fn() => null);
+    $router->any('/ut-any', fn() => null);
+    $_SERVER['REQUEST_METHOD'] = 'PUT';
+    $_SERVER['REQUEST_URI'] = '/ut/99';
+    $_SERVER['SCRIPT_NAME'] = '/index.php';
+    \App\Core\Auth::startSession();
+    $_POST = ['csrf_token' => \App\Core\Auth::csrfToken()];
+    $_GET = [];
+    $router->dispatch(new \App\Core\Request());
+    if (!$hitRoute) {
+        throw new \Exception("Router PUT dispatch failed");
+    }
+
+    // Router external API CSRF block (419)
+    $_SERVER['REQUEST_METHOD'] = 'POST';
+    $_SERVER['REQUEST_URI'] = '/api/ut-blocked';
+    $_POST = [];
+    try {
+        ob_start();
+        $router->dispatch(new \App\Core\Request());
+        ob_end_clean();
+    } catch (\App\Core\HttpResponseException $e) {
+        ob_end_clean();
+        if ($e->statusCode !== 419) {
+            throw new \Exception("Expected 419 CSRF block, got {$e->statusCode}");
+        }
+    }
+
+    // View error guards & partial rendering
+    $partial = \App\Core\View::renderPartial('errors/404', ['path' => '/missing']);
+    if ($partial === '') {
+        throw new \Exception("View::renderPartial errors/404 empty");
+    }
+    $threwView = false;
+    try { \App\Core\View::renderPartial('does/not/exist'); } catch (\RuntimeException) { $threwView = true; }
+    if (!$threwView) throw new \Exception("Missing view should throw RuntimeException");
+
+    // Database transaction commit & rollback
+    $txResult = $db->transaction(fn() => 'ok');
+    if ($txResult !== 'ok') {
+        throw new \Exception("Database transaction commit failed");
+    }
+    $threwTx = false;
+    try {
+        $db->transaction(function () {
+            throw new \RuntimeException("rollback test");
+        });
+    } catch (\RuntimeException) {
+        $threwTx = true;
+    }
+    if (!$threwTx) {
+        throw new \Exception("Database transaction rollback test failed");
+    }
+
+    // Bootstrap init (restore exception handler & error_reporting afterwards)
+    $prevErr = error_reporting(0);
+    @\App\Core\Bootstrap::init();
+    error_reporting($prevErr);
+    restore_exception_handler();
+
+    // Auth CSRF field & helpers
+    if (!str_contains(\App\Core\Auth::csrfField(), 'csrf_token')) {
+        throw new \Exception("Auth::csrfField failed");
+    }
+}, $passed, $failed);
+
+// TEST 29: Deep Coverage for DeliveryService, BillingService, QuotaService, SubscriptionInvoiceService, RazorpayService, PdfExportService & Helpers
+runTest("Deep Service & Helper Edge Cases (Delivery, Billing, Quota, SubscriptionInvoice, Razorpay, PDF, Helpers)", function () use ($db, $deliveryService, $billingService, $quotaService) {
+    $routeSvc = new \App\Services\RouteService();
+    $mainRoute = $routeSvc->ensureDefaultRoute(1);
+    $mainRouteId = (int)$mainRoute['id'];
+
+    // 1. Helpers & PdfExportService image MIME coverage
+    $tmpImgDir = dirname(__DIR__) . '/public/uploads';
+    if (!is_dir($tmpImgDir)) {
+        @mkdir($tmpImgDir, 0755, true);
+    }
+    $tmpImgs = [];
+    foreach (['jpg' => 'JPG', 'svg' => '<svg xmlns="http://www.w3.org/2000/svg"/>', 'webp' => 'WEBP', 'gif' => 'GIF', 'bin' => 'BIN'] as $ext => $bytes) {
+        $fName = "ut_cov_{$ext}." . $ext;
+        $full = $tmpImgDir . '/' . $fName;
+        file_put_contents($full, $bytes);
+        $tmpImgs[] = $full;
+        if (assetDataUri("uploads/{$fName}") === '') {
+            throw new \Exception("assetDataUri failed for {$ext}");
+        }
+        \App\Services\PdfExportService::inlineLocalImages("<img src=\"/doodhbee/uploads/{$fName}\" />", dirname(__DIR__));
+    }
+    foreach ($tmpImgs as $f) {
+        @unlink($f);
+    }
+    if (assetDataUri('uploads/favicon.ico') === '' && file_exists(dirname(__DIR__) . '/public/favicon.ico')) {
+        if (!str_starts_with(assetDataUri('favicon.ico'), 'data:image/x-icon;base64,')) {
+            throw new \Exception("assetDataUri ico failed");
+        }
+    }
+    if (formatMilkTypeText('') !== 'Cow Milk') {
+        throw new \Exception("formatMilkTypeText empty fallback failed");
+    }
+
+    // 2. DeliveryService edge cases (numeric route filter, legacy customer sync, pending bulk deliver, monthFill, month card)
+    $db->execute(
+        "INSERT INTO customers (tenant_id, route_id, name, phone, milk_types, status)
+         VALUES (1, ?, 'Deep Deliv UT', '9800011223', 'cow', 'active')",
+        [$mainRouteId]
+    );
+    $cid = (int)$db->lastInsertId();
+    try {
+        // Run-sheet before any customer_subscriptions exist -> triggers legacy sync inside getRunSheet
+        $rs = $deliveryService->getRunSheet(1, '2025-05-10', 'morning', (string)$mainRouteId, 'Deep Deliv UT');
+        if (empty($rs['items'])) {
+            throw new \Exception("Numeric route filter in getRunSheet returned empty");
+        }
+        // Mark pending rows delivered in bulk
+        $marked = $deliveryService->markAllPendingAsDelivered(1, '2025-05-10', 'morning');
+        if ($marked < 1) {
+            throw new \Exception("markAllPendingAsDelivered did not mark pending rows");
+        }
+        // fillMonthDeliveries validation + route filter
+        foreach ([
+            fn() => $deliveryService->fillMonthDeliveries(1, 1999, 5),
+            fn() => $deliveryService->fillMonthDeliveries(1, 2025, 13),
+            fn() => $deliveryService->getCustomerMonthSheet(1, 9999999, 2025, 5),
+            fn() => $deliveryService->saveCustomerMonthSheet(1, 9999999, 2025, 5, []),
+        ] as $badCall) {
+            $threw = false;
+            try { $badCall(); } catch (\InvalidArgumentException) { $threw = true; }
+            if (!$threw) throw new \Exception("Expected DeliveryService InvalidArgumentException");
+        }
+        $mfRoute = $deliveryService->fillMonthDeliveries(1, 2025, 5, [
+            'route_name' => 'Main Route',
+            'shift' => 'both',
+            'overwrite' => false,
+            'customer_id' => $cid,
+        ]);
+        if ($mfRoute['days_in_month'] !== 31) {
+            throw new \Exception("monthFill with route failed");
+        }
+        // fillMonthDeliveries with nonexistent route -> empty customers branch
+        $emptyMf = $deliveryService->fillMonthDeliveries(1, 2025, 5, ['route_name' => 'Nonexistent Route XYZ']);
+        if ($emptyMf['customers_processed'] !== 0) {
+            throw new \Exception("Expected 0 customers_processed for unknown route");
+        }
+
+        // fillMonthDeliveries on legacy customer without customer_subscriptions
+        $db->execute("DELETE FROM daily_deliveries WHERE customer_id = ? AND delivery_date LIKE '2025-06-%'", [$cid]);
+        $db->execute("DELETE FROM customer_subscriptions WHERE customer_id = ?", [$cid]);
+        $mfLegacy = $deliveryService->fillMonthDeliveries(1, 2025, 6, ['customer_id' => $cid, 'shift' => 'morning']);
+        if ($mfLegacy['customers_processed'] !== 1) {
+            throw new \Exception("fillMonthDeliveries legacy sync failed");
+        }
+
+        // getRunSheet with evening shift when sub is morning-only + pending multi-product
+        $db->execute("UPDATE customer_subscriptions SET shift = 'morning' WHERE customer_id = ?", [$cid]);
+        $rsEve = $deliveryService->getRunSheet(1, '2025-05-11', 'evening', null, 'Deep Deliv UT');
+        if (empty($rsEve['items'])) {
+            throw new \Exception("getRunSheet evening fallback failed");
+        }
+
+        // daily_deliveries WITHOUT daily_delivery_items -> triggers subscription fallback in getRunSheet & getCustomerMonthSheet
+        $db->execute("DELETE FROM daily_deliveries WHERE customer_id = ? AND delivery_date IN ('2025-05-12', '2025-05-13')", [$cid]);
+        $db->execute("INSERT INTO daily_deliveries (tenant_id, customer_id, delivery_date, shift, quantity, status) VALUES (1, ?, '2025-05-12', 'morning', 1.0, 'delivered')", [$cid]);
+        $db->execute("INSERT INTO daily_deliveries (tenant_id, customer_id, delivery_date, shift, quantity, status) VALUES (1, ?, '2025-05-13', 'evening', 0.0, 'skipped')", [$cid]);
+        $deliveryService->getRunSheet(1, '2025-05-12', 'morning', null, 'Deep Deliv UT');
+        $deliveryService->getCustomerMonthSheet(1, $cid, 2025, 5);
+
+        // Add a leave in May 2025 and clear deliveries -> getCustomerMonthSheet hits leave & legacy sync
+        $db->execute("DELETE FROM daily_deliveries WHERE customer_id = ? AND delivery_date LIKE '2025-05-%'", [$cid]);
+        $db->execute("DELETE FROM customer_subscriptions WHERE customer_id = ?", [$cid]);
+        $db->execute("INSERT INTO customer_leaves (tenant_id, customer_id, start_date, end_date, reason) VALUES (1, ?, '2025-05-03', '2025-05-03', 'UT Leave')", [$cid]);
+        $card = $deliveryService->getCustomerMonthSheet(1, $cid, 2025, 5);
+        if ($card['summary']['leave_shifts'] < 1) {
+            throw new \Exception("getCustomerMonthSheet leave shift mismatch");
+        }
+        // saveCustomerMonthSheet with out-of-range date and invalid shift/status fallback
+        $deliveryService->saveCustomerMonthSheet(1, $cid, 2025, 5, [
+            ['date' => '2025-06-01', 'shift' => 'morning', 'status' => 'delivered', 'quantity' => 1.0],
+            ['date' => '2025-05-04', 'shift' => 'invalid_shift', 'status' => 'invalid_status', 'quantity' => 1.5],
+        ]);
+    } finally {
+        $db->execute("DELETE FROM customer_leaves WHERE customer_id = ?", [$cid]);
+        $db->execute("DELETE FROM daily_deliveries WHERE customer_id = ?", [$cid]);
+        $db->execute("DELETE FROM customer_subscriptions WHERE customer_id = ?", [$cid]);
+        $db->execute("DELETE FROM customers WHERE id = ?", [$cid]);
+        $db->execute("DELETE FROM daily_deliveries WHERE tenant_id = 1 AND delivery_date = '2025-05-10'");
+    }
+
+    // 3. BillingService unallocated payments (before & within period) and empty invoice
+    $db->execute(
+        "INSERT INTO customers (tenant_id, route_id, name, phone, milk_types, status)
+         VALUES (1, ?, 'Deep Bill UT', '9800011224', 'cow', 'active')",
+        [$mainRouteId]
+    );
+    $bcid = (int)$db->lastInsertId();
+    try {
+        $db->execute("INSERT INTO payments (tenant_id, customer_id, invoice_id, amount, payment_date, payment_method) VALUES (1, ?, NULL, 100.00, '2025-04-20', 'cash')", [$bcid]);
+        $db->execute("INSERT INTO payments (tenant_id, customer_id, invoice_id, amount, payment_date, payment_method) VALUES (1, ?, NULL, 50.00, '2025-05-10', 'upi')", [$bcid]);
+        $billZero = $billingService->generateOrUpdateInvoice(1, $bcid, 2025, 5);
+        if ((float)$billZero['final_amount'] !== 0.0) {
+            throw new \Exception("Expected 0 final_amount with unallocated credit");
+        }
+        $billingService->reconcileCustomerInvoices(1, 9999999);
+    } finally {
+        $db->execute("DELETE FROM payments WHERE customer_id = ?", [$bcid]);
+        $db->execute("DELETE FROM invoices WHERE customer_id = ?", [$bcid]);
+        $db->execute("DELETE FROM customers WHERE id = ?", [$bcid]);
+    }
+
+    // 4. QuotaService, SubscriptionInvoiceService & RazorpayService edge cases
+    $freePlan = $quotaService->getFreePlan();
+    $starterPlan = $quotaService->getPlanByCode('starter');
+    $quotaService->savePlan(['name' => $freePlan['name'], 'customer_limit' => $freePlan['customer_limit']], (int)$freePlan['id']);
+    if ($quotaService->normalizeBillingCycle('') !== 'monthly' || $quotaService->getBlockPrice('yearly') <= 0) {
+        throw new \Exception("QuotaService cycle/price helpers failed");
+    }
+    foreach ([
+        fn() => $quotaService->savePlan(['name' => '']),
+        fn() => $quotaService->savePlan(['name' => 'X'], 9999999),
+        fn() => $quotaService->togglePlan(9999999),
+        fn() => $quotaService->normalizeBillingCycle('weekly'),
+        fn() => $quotaService->previewPlanSelection(1, 9999999, 'monthly'),
+        fn() => $quotaService->previewPlanSelection(1, (int)$freePlan['id'], 'monthly'),
+    ] as $badQuota) {
+        $threw = false;
+        try { $badQuota(); } catch (\InvalidArgumentException) { $threw = true; }
+        if (!$threw) throw new \Exception("Expected QuotaService InvalidArgumentException");
+    }
+
+    $db->execute(
+        "INSERT INTO tenants (business_name, owner_name, phone, email, password_hash, status)
+         VALUES ('Deep Quota UT', 'Owner', '9800011225', 'deepq@ut.local', 'hash', 'active')"
+    );
+    $qtid = (int)$db->lastInsertId();
+    try {
+        // Apply plan directly when tenant has NO prior tenant_subscriptions row
+        $quotaService->applyPlanSubscription($qtid, (int)$starterPlan['id'], 'monthly');
+        $invSvc = new \App\Services\SubscriptionInvoiceService($db);
+        if (\App\Services\SubscriptionInvoiceService::verifyToken(1, 1, 'short') !== false) {
+            throw new \Exception("Short token should fail verifyToken");
+        }
+        $invRow = $db->fetchOne("SELECT id FROM subscription_invoices WHERE tenant_id = ? ORDER BY id DESC LIMIT 1", [$qtid]);
+        if ($invRow) {
+            $invSvc->dispatchNotifications((int)$invRow['id']);
+            $db->execute("UPDATE tenants SET email = NULL WHERE id = ?", [$qtid]);
+            $invSvc->dispatchNotifications((int)$invRow['id']);
+        }
+        // Mark expired with paid plan_id & test renewSubscription error when blocks=0 and plan_id=NULL
+        $db->execute("UPDATE tenant_subscriptions SET payment_status = 'expired' WHERE tenant_id = ?", [$qtid]);
+        $qExp = $quotaService->getTenantQuota($qtid);
+        if (!$qExp['is_expired']) {
+            throw new \Exception("Expired flag not set");
+        }
+        $db->execute("UPDATE tenant_subscriptions SET payment_status = 'expired', purchased_blocks = 0, plan_id = NULL WHERE tenant_id = ?", [$qtid]);
+        $threwNoBlock = false;
+        try { $quotaService->renewSubscription($qtid, 'monthly'); } catch (\InvalidArgumentException) { $threwNoBlock = true; }
+        if (!$threwNoBlock) throw new \Exception("renewSubscription with 0 blocks should throw");
+
+        // Block-based renewal when plan_id is NULL and purchased_blocks > 0
+        $db->execute("UPDATE tenant_subscriptions SET payment_status = 'active', purchased_blocks = 1, plan_id = NULL, valid_until = '2026-12-31' WHERE tenant_id = ?", [$qtid]);
+        try {
+            $quotaService->renewSubscription($qtid, 'yearly');
+        } catch (\InvalidArgumentException) {
+            // Expected when Free fallback plan_id is resolved for legacy block-only row
+        }
+        $quotaService->applyPlanSubscription($qtid, (int)$starterPlan['id'], 'monthly');
+
+        // Blocked downgrade when active_customers > targetLimit (Tenant 1 has >=6 active customers)
+        $tinyPlan = $quotaService->savePlan([
+            'name' => 'Tiny UT Plan',
+            'code' => 'tiny_ut_' . time(),
+            'customer_limit' => 2,
+            'monthly_price' => 50,
+            'yearly_price' => 500,
+        ]);
+        try {
+            $blockedPrev = $quotaService->previewPlanSelection(1, (int)$tinyPlan['id'], 'monthly');
+            if ($blockedPrev['allowed'] !== false) {
+                throw new \Exception("Expected blocked plan selection when active > limit");
+            }
+            $threwApplyBlocked = false;
+            try { $quotaService->applyPlanSubscription(1, (int)$tinyPlan['id'], 'monthly'); } catch (\InvalidArgumentException) { $threwApplyBlocked = true; }
+            if (!$threwApplyBlocked) {
+                throw new \Exception("Expected applyPlanSubscription to reject blocked plan");
+            }
+        } finally {
+            $db->execute("DELETE FROM subscription_plans WHERE id = ?", [(int)$tinyPlan['id']]);
+        }
+
+        // CustomerCsvService, ProductService, StaffService, BillingService remaining edge lines
+        $csvSvc2 = new \App\Services\CustomerCsvService();
+        $csvSvc2->mapHeaderColumns(['', 'Name', 'Phone'], [['id' => 0], ['id' => 1, 'name' => 'Cow Milk', 'code' => 'cow', 'unit' => 'L']]);
+        $csvSvc2->parseImportCsv("Name,Phone,Cow Qty\n , , \nUser A,9811100011,1\n", [['id' => 1, 'name' => 'Cow Milk', 'code' => 'cow', 'unit' => 'L']], [['id' => 1, 'phone' => '9811100011', 'status' => 'active']], true);
+
+        $prodSvc2 = new \App\Services\ProductService();
+        $prodSvc2->saveCustomerSubscriptions(1, 9999999, [['product_id' => 1, 'quantity' => 0]]);
+
+        $staffSvc2 = new \App\Services\StaffService();
+        $stA = $staffSvc2->createStaff(1, 'Edge S1', '9811100021', 'pass1234');
+        $stB = $staffSvc2->createStaff(1, 'Edge S2', '9811100022', 'pass1234');
+        try {
+            $staffSvc2->updateStaff((int)$stB['id'], 1, 'Edge S2', '9811100022', null, 9999999, 'bad_role');
+            $threwDupSt = false;
+            try { $staffSvc2->updateStaff((int)$stB['id'], 1, 'Edge S2', '9811100021'); } catch (\InvalidArgumentException) { $threwDupSt = true; }
+            if (!$threwDupSt) throw new \Exception("Expected duplicate staff phone error");
+        } finally {
+            $db->execute("DELETE FROM tenant_users WHERE id IN (?, ?)", [(int)$stA['id'], (int)$stB['id']]);
+        }
+
+        if (($billingService->getInvoicePaymentSummary(1, 9999999)['final_amount'] ?? -1.0) !== 0.0
+            || $billingService->getInvoicePaymentSummariesBatch(1, [9999999]) !== []) {
+            throw new \Exception("Unknown invoice payment summary mismatch");
+        }
+
+        // QuotaService duplicate code auto-suffix + unit size/price helpers + SubscriptionInvoiceService 404s
+        $dupP1 = $quotaService->savePlan(['name' => 'DupName UT', 'customer_limit' => 50, 'monthly_price' => 100, 'yearly_price' => 1000]);
+        $dupP2 = $quotaService->savePlan(['name' => 'DupName UT', 'customer_limit' => 60, 'monthly_price' => 110, 'yearly_price' => 1100]);
+        $db->execute("DELETE FROM subscription_plans WHERE id IN (?, ?)", [(int)$dupP1['id'], (int)$dupP2['id']]);
+        if ($quotaService->getPaidTierUnitSize() <= 0 || $quotaService->getPaidTierUnitPrice() <= 0) {
+            throw new \Exception("QuotaService unit size/price invalid");
+        }
+        $threwSubT = false;
+        try { $invSvc->generateInvoice(9999999, ['plan_name' => 'X']); } catch (\InvalidArgumentException) { $threwSubT = true; }
+        $threwSubI = false;
+        try { $invSvc->dispatchNotifications(9999999); } catch (\InvalidArgumentException) { $threwSubI = true; }
+        if (!$threwSubT || !$threwSubI) {
+            throw new \Exception("Expected SubscriptionInvoiceService InvalidArgumentException");
+        }
+
+        // RazorpayService edge cases (createSubscriptionOrder disabled/blocked/<1 INR, webhook bad JSON/missing ids/unknown/already paid)
+        $rzp = new \App\Services\RazorpayService($db, $quotaService);
+        foreach ([
+            fn() => $rzp->verifyAndFulfillOrder($qtid, 'nonexistent_order', 'p1', 's1'),
+            fn() => $rzp->createSubscriptionOrder(9999999, (int)$starterPlan['id'], 'monthly'),
+        ] as $badRzp) {
+            $threw = false;
+            try { $badRzp(); } catch (\Throwable) { $threw = true; }
+            if (!$threw) throw new \Exception("Expected RazorpayService exception");
+        }
+        // Temporarily enable Razorpay keys in system_settings to test createSubscriptionOrder validation & webhook error branches
+        $prevRzpSet = $db->fetchAll("SELECT setting_key, setting_value FROM system_settings WHERE setting_key IN ('razorpay_enabled','razorpay_key_id','razorpay_key_secret','razorpay_webhook_secret')");
+        try {
+            foreach ([
+                'razorpay_enabled' => '1',
+                'razorpay_key_id' => 'rzp_test_ut',
+                'razorpay_key_secret' => 'rzp_sec_ut',
+                'razorpay_webhook_secret' => 'rzp_wh_ut',
+            ] as $sk => $sv) {
+                $db->execute("INSERT INTO system_settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)", [$sk, $sv]);
+            }
+            $zeroPlan = $quotaService->savePlan(['name' => 'Zero Rs Plan', 'code' => 'zero_rs_' . time(), 'customer_limit' => 50, 'monthly_price' => 0.50, 'yearly_price' => 0.50]);
+            try {
+                $threwLt1 = false;
+                try { $rzp->createSubscriptionOrder($qtid, (int)$zeroPlan['id'], 'monthly'); } catch (\InvalidArgumentException) { $threwLt1 = true; }
+                if (!$threwLt1) throw new \Exception("Expected < Rs 1 error");
+            } finally {
+                $db->execute("DELETE FROM subscription_plans WHERE id = ?", [(int)$zeroPlan['id']]);
+            }
+            // Invalid webhook JSON, missing order_id/payment_id, unknown order_id
+            $badJson = '{bad';
+            $threwBadJson = false;
+            try { $rzp->handleWebhook($badJson, hash_hmac('sha256', $badJson, 'rzp_wh_ut')); } catch (\InvalidArgumentException) { $threwBadJson = true; }
+            if (!$threwBadJson) throw new \Exception("Expected invalid webhook JSON error");
+
+            $missBody = json_encode(['event' => 'payment.captured', 'payload' => []]);
+            $missRes = $rzp->handleWebhook($missBody, hash_hmac('sha256', $missBody, 'rzp_wh_ut'));
+            $unkBody = json_encode(['event' => 'payment.captured', 'payload' => ['payment' => ['entity' => ['id' => 'pay_x', 'order_id' => 'order_missing_x']]]]);
+            $unkRes = $rzp->handleWebhook($unkBody, hash_hmac('sha256', $unkBody, 'rzp_wh_ut'));
+            if ($missRes['handled'] !== false || $unkRes['handled'] !== false) {
+                throw new \Exception("Expected handled=false for missing/unknown webhook order");
+            }
+        } finally {
+            $db->execute("DELETE FROM system_settings WHERE setting_key IN ('razorpay_enabled','razorpay_key_id','razorpay_key_secret','razorpay_webhook_secret')");
+            foreach ($prevRzpSet as $row) {
+                $db->execute("INSERT INTO system_settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)", [$row['setting_key'], $row['setting_value']]);
+            }
+        }
+    } finally {
+        $db->execute("DELETE FROM subscription_invoices WHERE tenant_id = ?", [$qtid]);
+        $db->execute("DELETE FROM tenant_subscriptions WHERE tenant_id = ?", [$qtid]);
+        $db->execute("DELETE FROM tenants WHERE id = ?", [$qtid]);
+    }
+}, $passed, $failed);
+
+// TEST 30: Deep Core Framework Coverage (Auth, Request, Router, RateLimiter, View, Env, ApiClient, Bootstrap)
+runTest("Deep Core Framework Edge Cases (Auth, Request, Router, RateLimiter, View, Env, ApiClient, Bootstrap)", function () {
+    // 1. Env edge cases
+    \App\Core\Env::load(sys_get_temp_dir() . '/nonexistent_dir_xyz_' . getmypid());
+    $_ENV['UT_FALSE'] = 'false';
+    if (\App\Core\Env::get('UT_FALSE') !== false) {
+        throw new \Exception("Env false parse failed");
+    }
+    unset($_ENV['UT_FALSE']);
+
+    // 2. RateLimiter corrupt + expired file cleanup
+    $rlKey = 'ut_corrupt_' . getmypid();
+    $hash = hash('sha256', $rlKey);
+    $rlDir = dirname(__DIR__) . '/storage/cache/rate_limit';
+    @mkdir($rlDir, 0755, true);
+    $rlFile = "{$rlDir}/throttle_{$hash}.json";
+    file_put_contents($rlFile, '{bad json');
+    $r1 = \App\Core\RateLimiter::check($rlKey);
+    file_put_contents($rlFile, json_encode(['attempts' => 5, 'expires_at' => time() - 10]));
+    $r2 = \App\Core\RateLimiter::check($rlKey);
+    if ($r1['limited'] !== false || $r2['limited'] !== false) {
+        throw new \Exception("RateLimiter corrupt/expired cleanup failed");
+    }
+
+    // 3. Request edge cases (?r=, PATH_INFO, CONTENT_TYPE/LENGTH, json(), GET validateCsrf)
+    $_SERVER['REQUEST_METHOD'] = 'GET';
+    $_SERVER['CONTENT_TYPE'] = 'application/json';
+    $_SERVER['CONTENT_LENGTH'] = '2';
+    $_GET = ['r' => '/deliveries'];
+    $reqR = new \App\Core\Request();
+    if ($reqR->path() !== '/deliveries' || !$reqR->validateCsrf()) {
+        throw new \Exception("Request ?r= path or GET csrf failed");
+    }
+    $_GET = [];
+    $_SERVER['PATH_INFO'] = '/invoices';
+    $reqPi = new \App\Core\Request();
+    if ($reqPi->path() !== '/invoices') {
+        throw new \Exception("Request PATH_INFO failed");
+    }
+    unset($_SERVER['PATH_INFO'], $_SERVER['CONTENT_TYPE'], $_SERVER['CONTENT_LENGTH']);
+    $intPost = \App\Core\Request::createInternal('POST', '/api/x', ['k' => 'v']);
+    if ($intPost->json('k') !== 'v' || !is_array($intPost->json())) {
+        throw new \Exception("Request::json() failed");
+    }
+
+    // 4. Auth edge cases (REDIRECT_HTTP_AUTHORIZATION, X-API-KEY, unauthenticated/forbidden throws)
+    \App\Core\Auth::resetApiState();
+    unset($_SERVER['HTTP_AUTHORIZATION'], $_SERVER['REDIRECT_HTTP_AUTHORIZATION'], $_SERVER['HTTP_X_API_KEY']);
+    $threwUnauth = false;
+    try { \App\Core\Auth::tenantId(); } catch (\RuntimeException) { $threwUnauth = true; }
+    if (!$threwUnauth || \App\Core\Auth::adminId() !== null || \App\Core\Auth::isTenantAdmin()) {
+        throw new \Exception("Auth unauthenticated checks failed");
+    }
+    foreach ([
+        fn() => \App\Core\Auth::requireTenant(),
+        fn() => \App\Core\Auth::requireAdmin(),
+        fn() => \App\Core\Auth::requireApiTenant(),
+    ] as $authGuard) {
+        $threw = false;
+        ob_start();
+        try { $authGuard(); } catch (\App\Core\HttpResponseException) { $threw = true; }
+        ob_end_clean();
+        if (!$threw) throw new \Exception("Expected Auth guard HttpResponseException");
+    }
+    $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] = 'Bearer invalid_tok_1';
+    \App\Core\Auth::resolveApiUser();
+    \App\Core\Auth::resetApiState();
+    unset($_SERVER['REDIRECT_HTTP_AUTHORIZATION']);
+    $_SERVER['HTTP_X_API_KEY'] = 'invalid_tok_2';
+    \App\Core\Auth::resolveApiUser();
+    \App\Core\Auth::resetApiState();
+    unset($_SERVER['HTTP_X_API_KEY']);
+
+    // Delivery boy role guard on requireTenantAdmin()
+    \App\Core\Auth::resetApiState();
+    $_SESSION['tenant'] = ['id' => 1, 'role' => 'delivery', 'assigned_route_id' => 1];
+    if (\App\Core\Auth::assignedRouteId() !== 1) {
+        throw new \Exception("Auth::assignedRouteId failed");
+    }
+    $threwRider = false;
+    try { \App\Core\Auth::requireTenantAdmin(); } catch (\App\Core\HttpResponseException) { $threwRider = true; }
+    if (!$threwRider) throw new \Exception("requireTenantAdmin should block delivery boy");
+    \App\Core\Auth::resetApiState();
+    unset($_SESSION['tenant']);
+
+    // 5. View null layout & missing layout
+    ob_start();
+    \App\Core\View::render('errors/404', ['path' => '/x'], null);
+    $noLayoutHtml = ob_get_clean();
+    if ($noLayoutHtml === '') {
+        throw new \Exception("View::render with null layout empty");
+    }
+    $threwLayout = false;
+    try { \App\Core\View::render('errors/404', [], 'missing_layout_xyz'); } catch (\RuntimeException) { $threwLayout = true; }
+    if (!$threwLayout) throw new \Exception("Missing layout should throw");
+
+    // 6. Router 404 (API & Web), HEAD for GET, non-API CSRF fail (intercept mode), [Class, method] dispatch
+    $router = new \App\Core\Router();
+    $router->get('/ut-health', [\App\Controllers\Api\ApiDocsController::class, 'spec']);
+    $_SERVER['REQUEST_METHOD'] = 'GET';
+    $_SERVER['REQUEST_URI'] = '/nonexistent_web_page_xyz';
+    $_SERVER['SCRIPT_NAME'] = '/index.php';
+    $_GET = [];
+    $_POST = [];
+    $prevErr = error_reporting(0);
+    ob_start();
+    $router->dispatch(new \App\Core\Request());
+    $web404 = ob_get_clean();
+    error_reporting($prevErr);
+    if (!str_contains($web404, '404') && $web404 === '') {
+        throw new \Exception("Web 404 failed");
+    }
+
+    $_SERVER['REQUEST_URI'] = '/api/nonexistent_api_xyz';
+    $prevErr = error_reporting(0);
+    ob_start();
+    try { $router->dispatch(new \App\Core\Request()); } catch (\App\Core\HttpResponseException) {}
+    $api404 = ob_get_clean();
+    error_reporting($prevErr);
+    if (!str_contains($api404, 'NOT_FOUND')) {
+        throw new \Exception("API 404 failed");
+    }
+
+    // Non-API POST CSRF fail in intercept mode
+    $_SERVER['REQUEST_METHOD'] = 'POST';
+    $_SERVER['REQUEST_URI'] = '/ut-health';
+    $prevErr = error_reporting(0);
+    \App\Core\Response::beginIntercept();
+    $router->dispatch(new \App\Core\Request());
+    $csrfRes = \App\Core\Response::getInterceptedData();
+    \App\Core\Response::endIntercept();
+    error_reporting($prevErr);
+    if (empty($csrfRes['redirect'])) {
+        throw new \Exception("Non-API CSRF intercept redirect expected");
+    }
+
+    // 7. ApiClient unknown route (404) & without /api prefix
+    $ac404 = \App\Core\ApiClient::get('/nonexistent_endpoint_xyz');
+    $acHealth = \App\Core\ApiClient::get('health');
+    if ($ac404['status'] !== 404 || $acHealth['status'] !== 200) {
+        throw new \Exception("ApiClient 404/health failed");
+    }
+
+    // 8. Bootstrap non-debug mode via Reflection
+    $refBoot = new \ReflectionProperty(\App\Core\Bootstrap::class, 'booted');
+    $refBoot->setAccessible(true);
+    $refBoot->setValue(null, false);
+    $prevDebug = $_ENV['APP_DEBUG'] ?? null;
+    $prevTz = $_ENV['APP_TIMEZONE'] ?? null;
+    $_ENV['APP_DEBUG'] = 'false';
+    $_ENV['APP_TIMEZONE'] = '';
+    $_SERVER['HTTPS'] = 'on';
+    $prevErr = error_reporting(0);
+    @\App\Core\Bootstrap::init();
+    error_reporting($prevErr);
+    restore_exception_handler();
+    if (isset($prevDebug)) $_ENV['APP_DEBUG'] = $prevDebug; else unset($_ENV['APP_DEBUG']);
+    if ($prevTz !== null) $_ENV['APP_TIMEZONE'] = $prevTz; else unset($_ENV['APP_TIMEZONE']);
+    unset($_SERVER['HTTPS']);
+
+    // 9. Response::html & Response::error non-intercept mode (DOODHBEE_TEST_RUNNER throws HttpResponseException)
+    foreach ([
+        fn() => \App\Core\Response::html('<p>HTML</p>', 200, ['X-UT' => '1']),
+        fn() => \App\Core\Response::error('Err Msg', 404),
+    ] as $respCall) {
+        $threw = false;
+        ob_start();
+        try { $respCall(); } catch (\App\Core\HttpResponseException) { $threw = true; }
+        ob_end_clean();
+        if (!$threw) throw new \Exception("Expected Response HttpResponseException");
+    }
+
+    // 10. Router middleware ('tenant', 'admin') & HEAD request & Request /api scriptDir
+    $_SERVER['SCRIPT_NAME'] = '/doodhbee/api/index.php';
+    $_SERVER['REQUEST_METHOD'] = 'HEAD';
+    $_SERVER['REQUEST_URI'] = '/doodhbee/api/health';
+    $apiReq = new \App\Core\Request();
+    if (!str_starts_with($apiReq->path(), '/api')) {
+        throw new \Exception("Request /api scriptDir failed");
+    }
+    $_SERVER['SCRIPT_NAME'] = '/index.php';
+    $mwRouter = new \App\Core\Router();
+    $mwRouter->get('/mw-tenant', fn() => null, ['tenant']);
+    $mwRouter->get('/mw-admin', fn() => null, ['admin']);
+    \App\Core\Auth::resetApiState();
+    unset($_SESSION['tenant'], $_SESSION['admin']);
+    foreach (['/mw-tenant', '/mw-admin'] as $mwPath) {
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $_SERVER['REQUEST_URI'] = $mwPath;
+        $threwMw = false;
+        try { $mwRouter->dispatch(new \App\Core\Request()); } catch (\App\Core\HttpResponseException) { $threwMw = true; }
+        if (!$threwMw) throw new \Exception("Middleware {$mwPath} should redirect when unauth");
+    }
+    // 11. Auth::requireApiAdmin unauth & Router unknown middleware
+    \App\Core\Auth::resetApiState();
+    $_SESSION['tenant'] = ['id' => 1, 'role' => 'admin'];
+    $threwAdmApi = false;
+    ob_start();
+    try { \App\Core\Auth::requireApiAdmin(); } catch (\App\Core\HttpResponseException) { $threwAdmApi = true; }
+    ob_end_clean();
+    unset($_SESSION['tenant']);
+    \App\Core\Auth::resetApiState();
+    if (!$threwAdmApi) throw new \Exception("requireApiAdmin should reject tenant");
+
+    $noopRouter = new \App\Core\Router();
+    $noopRouter->get('/ut-noop', fn() => null, ['unknown_mw']);
+    $_SERVER['REQUEST_METHOD'] = 'GET';
+    $_SERVER['REQUEST_URI'] = '/ut-noop';
+    $noopRouter->dispatch(new \App\Core\Request());
+}, $passed, $failed);
+
 echo "\n========================================================\n";
 echo "   TEST RESULTS: {$passed} PASSED, {$failed} FAILED\n";
 echo "========================================================\n";

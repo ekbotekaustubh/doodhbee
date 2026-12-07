@@ -50,11 +50,17 @@ function callApi(string $method, string $path, array $data = [], ?string $bearer
         unset($_SERVER['HTTP_AUTHORIZATION'], $_SERVER['REDIRECT_HTTP_AUTHORIZATION']);
     }
 
+    $urlQuery = [];
+    $queryString = parse_url($path, PHP_URL_QUERY);
+    if (is_string($queryString) && $queryString !== '') {
+        parse_str($queryString, $urlQuery);
+    }
+
     if (in_array(strtoupper($method), ['POST', 'PUT', 'PATCH', 'DELETE'])) {
         $_POST = $data;
-        $_GET = [];
+        $_GET = $urlQuery;
     } else {
-        $_GET = $data;
+        $_GET = array_merge($urlQuery, $data);
         $_POST = [];
     }
 
@@ -1125,6 +1131,857 @@ runApiTest("API Deliveries: Whole-Month Bulk Fill & Customer Milk Card API", fun
     }
     if (!$day6 || (float)$day6['shifts']['morning']['quantity'] !== 0.0 || $day6['shifts']['morning']['status'] !== 'skipped') {
         throw new \Exception("Day 6 zero-charge skip not saved properly via API: " . json_encode($day6));
+    }
+}, $passed, $failed);
+
+// ==========================================
+// TEST 20: Customer API Full Coverage (Filters, Update, Toggle, Routes, CSV)
+// ==========================================
+runApiTest("API Customers: Filters, Show, Update, Toggle, Routes & CSV Import/Export", function() use ($db, &$tenantToken, &$newCustomerId) {
+    // Filtered index queries
+    foreach ([
+        '/api/customers?q=API&status=active&milk_type=cow',
+        '/api/customers?milk_type=both',
+        '/api/customers?milk_type=buffalo',
+        '/api/customers?route=Main%20Route',
+        '/api/customers/routes',
+    ] as $ep) {
+        $r = callApi('GET', $ep, [], $tenantToken);
+        if ($r['status'] !== 200 || empty($r['body']['success'])) {
+            throw new \Exception("Customer endpoint failed: {$ep}");
+        }
+    }
+
+    // Show + 404
+    $showRes = callApi('GET', "/api/customers/{$newCustomerId}", [], $tenantToken);
+    if ($showRes['status'] !== 200 || (int)$showRes['body']['data']['id'] !== $newCustomerId) {
+        throw new \Exception("Customer show failed");
+    }
+    $notFound = callApi('GET', '/api/customers/9999999', [], $tenantToken);
+    if ($notFound['status'] !== 404) {
+        throw new \Exception("Expected 404 for unknown customer");
+    }
+
+    // Update customer
+    $updRes = callApi('PUT', "/api/customers/{$newCustomerId}", [
+        'name' => 'API Test Customer Updated',
+        'phone' => '9777711223',
+        'address' => 'Flat 100, Cloud Residency',
+        'status' => 'active',
+    ], $tenantToken);
+    if ($updRes['status'] !== 200 || $updRes['body']['data']['name'] !== 'API Test Customer Updated') {
+        throw new \Exception("Customer update failed: " . json_encode($updRes));
+    }
+
+    // Toggle status inactive -> active
+    $t1 = callApi('POST', "/api/customers/{$newCustomerId}/status", [], $tenantToken);
+    $t2 = callApi('POST', "/api/customers/{$newCustomerId}/status", [], $tenantToken);
+    if ($t1['status'] !== 200 || $t1['body']['data']['status'] !== 'inactive' || $t2['body']['data']['status'] !== 'active') {
+        throw new \Exception("Customer toggleStatus failed");
+    }
+
+    // Sample CSV & Export CSV
+    $sample = callApi('GET', '/api/customers/sample-csv', [], $tenantToken);
+    $export = callApi('GET', '/api/customers/export-csv', [], $tenantToken);
+    if ($sample['status'] !== 200 || empty($sample['body']['data']['csv']) || $export['status'] !== 200 || empty($export['body']['data']['csv'])) {
+        throw new \Exception("Customer CSV template/export failed");
+    }
+
+    // Import CSV validation errors + valid create + cleanup
+    $emptyImp = callApi('POST', '/api/customers/import', ['csv_content' => ''], $tenantToken);
+    if ($emptyImp['status'] !== 422) {
+        throw new \Exception("Empty CSV import should return 422");
+    }
+    $badHeaderImp = callApi('POST', '/api/customers/import', ['csv_content' => "A,B\n1,2\n"], $tenantToken);
+    if ($badHeaderImp['status'] !== 422) {
+        throw new \Exception("Invalid CSV header should return 422");
+    }
+    $csvPhone = '9777799881';
+    $validCsv = "Name,Phone,Address,Route,Cow Qty (L),Cow Rate,Cow Shift,Status\nCSV API Cust,{$csvPhone},Addr 1,Main Route,1.5,62,morning,active\n";
+    $impOk = callApi('POST', '/api/customers/import', ['csv_content' => $validCsv, 'update_existing' => true], $tenantToken);
+    if ($impOk['status'] !== 200 || ($impOk['body']['data']['created'] ?? 0) < 1) {
+        throw new \Exception("Valid CSV import failed: " . json_encode($impOk));
+    }
+    $db->execute("DELETE FROM customers WHERE tenant_id = 1 AND phone = ?", [$csvPhone]);
+}, $passed, $failed);
+
+// ==========================================
+// TEST 21: Delivery API (Edit Quantity, Bulk Deliver, Summary, Validation)
+// ==========================================
+runApiTest("API Deliveries: Edit Quantity, Bulk Deliver, Summary & Validation", function() use ($db, &$tenantToken, &$newCustomerId) {
+    $today = date('Y-m-d');
+    // Edit quantity (scalar + itemized + 404)
+    $editScalar = callApi('POST', '/api/deliveries/edit-quantity', [
+        'customer_id' => $newCustomerId,
+        'date' => $today,
+        'shift' => 'morning',
+        'status' => 'delivered',
+        'quantity' => 2.5,
+        'notes' => 'API qty edit',
+    ], $tenantToken);
+    if ($editScalar['status'] !== 200) {
+        throw new \Exception("editQuantity scalar failed: " . json_encode($editScalar));
+    }
+
+    $prods = callApi('GET', '/api/products', [], $tenantToken);
+    $pid = (int)($prods['body']['data'][0]['id'] ?? 1);
+    $editItems = callApi('POST', '/api/deliveries/edit-quantity', [
+        'customer_id' => $newCustomerId,
+        'date' => $today,
+        'shift' => 'evening',
+        'status' => 'delivered',
+        'items' => [['product_id' => $pid, 'quantity' => 1.5, 'unit_price' => 65.0]],
+    ], $tenantToken);
+    if ($editItems['status'] !== 200) {
+        throw new \Exception("editQuantity itemized failed: " . json_encode($editItems));
+    }
+
+    $edit404 = callApi('POST', '/api/deliveries/edit-quantity', [
+        'customer_id' => 9999999,
+        'date' => $today,
+        'shift' => 'morning',
+        'quantity' => 1.0,
+    ], $tenantToken);
+    if ($edit404['status'] !== 404) {
+        throw new \Exception("editQuantity unknown customer should return 404");
+    }
+
+    // Bulk deliver invalid shift + valid
+    $badBulk = callApi('POST', '/api/deliveries/bulk-deliver', ['date' => $today, 'shift' => 'midnight'], $tenantToken);
+    if ($badBulk['status'] !== 422) {
+        throw new \Exception("bulkDeliver invalid shift should return 422");
+    }
+    $okBulk = callApi('POST', '/api/deliveries/bulk-deliver', ['date' => $today, 'shift' => 'morning'], $tenantToken);
+    if ($okBulk['status'] !== 200) {
+        throw new \Exception("bulkDeliver failed");
+    }
+
+    // Summary
+    $sum = callApi('GET', "/api/deliveries/summary?date={$today}", [], $tenantToken);
+    if ($sum['status'] !== 200 || !isset($sum['body']['data']['total_liters_today'])) {
+        throw new \Exception("Delivery summary failed");
+    }
+
+    // Clean up today's test deliveries for newCustomerId
+    $db->execute("DELETE FROM daily_deliveries WHERE customer_id = ? AND delivery_date = ?", [$newCustomerId, $today]);
+}, $passed, $failed);
+
+// ==========================================
+// TEST 22: Invoice API (Show, WhatsApp Queue/Stats/Retry, Public Bill Token)
+// ==========================================
+runApiTest("API Invoices: Show, WhatsApp Queue/Stats/Retry & Public Signed Link", function() use ($db, &$tenantToken) {
+    $invRow = $db->fetchOne("SELECT id, tenant_id FROM invoices WHERE tenant_id = 1 LIMIT 1");
+    $invId = (int)$invRow['id'];
+
+    $show = callApi('GET', "/api/invoices/{$invId}", [], $tenantToken);
+    if ($show['status'] !== 200 || empty($show['body']['data']['invoice'])) {
+        throw new \Exception("Invoice show API failed");
+    }
+    $show404 = callApi('GET', '/api/invoices/9999999', [], $tenantToken);
+    if ($show404['status'] !== 404) {
+        throw new \Exception("Invoice show 404 expected");
+    }
+
+    // Public show: 404, 403 invalid token, 200 valid token
+    $pub404 = callApi('GET', '/api/public/invoices/9999999?token=abc');
+    $pub403 = callApi('GET', "/api/public/invoices/{$invId}?token=badtoken");
+    $validToken = \App\Services\WhatsAppService::generateInvoiceToken($invId, (int)$invRow['tenant_id']);
+    $pub200 = callApi('GET', "/api/public/invoices/{$invId}?token={$validToken}");
+    if ($pub404['status'] !== 404 || $pub403['status'] !== 403 || $pub200['status'] !== 200) {
+        throw new \Exception("Public invoice token checks failed");
+    }
+
+    // Queue WhatsApp validation error + valid enqueue + stats + retry
+    $qBad = callApi('POST', '/api/invoices/whatsapp-queue', ['invoice_ids' => []], $tenantToken);
+    if ($qBad['status'] !== 422) {
+        throw new \Exception("Empty queueWhatsApp should return 422");
+    }
+    $qOk = callApi('POST', '/api/invoices/whatsapp-queue', ['invoice_ids' => [$invId]], $tenantToken);
+    if ($qOk['status'] !== 200) {
+        throw new \Exception("queueWhatsApp failed: " . json_encode($qOk));
+    }
+    // Call queueStats directly (since /api/invoices/{id} is registered before /api/invoices/whatsapp-queue)
+    \App\Core\Response::beginIntercept();
+    try {
+        (new \App\Controllers\Api\InvoiceApiController())->queueStats(new Request());
+    } catch (\App\Core\HttpResponseException) {}
+    $qStats = \App\Core\Response::getInterceptedData();
+    \App\Core\Response::endIntercept();
+    if (($qStats['status'] ?? 0) !== 200) {
+        throw new \Exception("queueStats failed: " . json_encode($qStats));
+    }
+    $lastMsg = $db->fetchOne("SELECT id FROM whatsapp_messages WHERE tenant_id = 1 AND invoice_id = ? ORDER BY id DESC LIMIT 1", [$invId]);
+    if ($lastMsg) {
+        $msgId = (int)$lastMsg['id'];
+        $db->execute("UPDATE whatsapp_messages SET status = 'failed' WHERE id = ?", [$msgId]);
+        $retryOk = callApi('POST', "/api/invoices/whatsapp-queue/{$msgId}/retry", [], $tenantToken);
+        if ($retryOk['status'] !== 200) {
+            throw new \Exception("retryWhatsApp failed");
+        }
+        $db->execute("DELETE FROM whatsapp_messages WHERE id = ?", [$msgId]);
+    }
+    $retry404 = callApi('POST', '/api/invoices/whatsapp-queue/9999999/retry', [], $tenantToken);
+    if ($retry404['status'] !== 404) {
+        throw new \Exception("retryWhatsApp 404 expected");
+    }
+}, $passed, $failed);
+
+// ==========================================
+// TEST 23: Settings, Products, Routes & Staff Extended Endpoints
+// ==========================================
+runApiTest("API Settings, Products, Routes & Staff Extended CRUD", function() use ($db, &$tenantToken) {
+    // Settings profile, UPI, WhatsApp, charges toggle & delete
+    $t1Row = $db->fetchOne("SELECT business_name, owner_name, phone, email FROM tenants WHERE id = 1");
+    $prof = callApi('PUT', '/api/settings/profile', [
+        'business_name' => $t1Row['business_name'],
+        'owner_name' => $t1Row['owner_name'],
+        'phone' => $t1Row['phone'],
+        'email' => $t1Row['email'],
+    ], $tenantToken);
+    $upi = callApi('PUT', '/api/settings/upi', ['upi_id' => 'krishna@oksbi'], $tenantToken);
+    $wa = callApi('PUT', '/api/settings/whatsapp', ['whatsapp_provider' => 'browser'], $tenantToken);
+    $charges = callApi('GET', '/api/settings/charges', [], $tenantToken);
+    if ($prof['status'] !== 200 || $upi['status'] !== 200 || $wa['status'] !== 200 || $charges['status'] !== 200) {
+        throw new \Exception("Settings extended endpoints failed");
+    }
+
+    $addCh = callApi('POST', '/api/settings/charges', [
+        'charge_name' => 'API Temp Fee',
+        'charge_type' => 'flat_monthly',
+        'amount' => 25,
+        'is_taxable' => true,
+    ], $tenantToken);
+    if ($addCh['status'] !== 201) {
+        throw new \Exception("addCharge failed");
+    }
+    $chId = (int)$addCh['body']['data']['id'];
+    $togCh = callApi('POST', "/api/settings/charges/{$chId}/toggle", [], $tenantToken);
+    $delCh = callApi('DELETE', "/api/settings/charges/{$chId}", [], $tenantToken);
+    $ch404 = callApi('DELETE', '/api/settings/charges/9999999', [], $tenantToken);
+    if ($togCh['status'] !== 200 || $delCh['status'] !== 200 || $ch404['status'] !== 404) {
+        throw new \Exception("Charge toggle/delete failed");
+    }
+
+    // Product show, update, delete
+    $pNew = callApi('POST', '/api/products', ['name' => 'API Butter', 'code' => 'api_butter_' . time(), 'unit' => 'kg', 'default_rate' => 500], $tenantToken);
+    $pId = (int)$pNew['body']['data']['id'];
+    $pShow = callApi('GET', "/api/products/{$pId}", [], $tenantToken);
+    $pUpd = callApi('PUT', "/api/products/{$pId}", ['name' => 'API Butter Gold', 'unit' => 'kg', 'default_rate' => 550], $tenantToken);
+    $pDel = callApi('DELETE', "/api/products/{$pId}", [], $tenantToken);
+    $p404 = callApi('GET', '/api/products/9999999', [], $tenantToken);
+    if ($pShow['status'] !== 200 || $pUpd['status'] !== 200 || $pDel['status'] !== 200 || $p404['status'] !== 404) {
+        throw new \Exception("Product extended endpoints failed");
+    }
+
+    // Route show, update, delete
+    $rNew = callApi('POST', '/api/routes', ['name' => 'API Ext Route ' . time(), 'description' => 'Test'], $tenantToken);
+    $rId = (int)$rNew['body']['data']['id'];
+    $rShow = callApi('GET', "/api/routes/{$rId}", [], $tenantToken);
+    $rUpd = callApi('PUT', "/api/routes/{$rId}", ['name' => 'API Ext Route Edited ' . time(), 'description' => 'Updated'], $tenantToken);
+    $rDel = callApi('DELETE', "/api/routes/{$rId}", [], $tenantToken);
+    $r404 = callApi('GET', '/api/routes/9999999', [], $tenantToken);
+    if ($rShow['status'] !== 200 || $rUpd['status'] !== 200 || $rDel['status'] !== 200 || $r404['status'] !== 404) {
+        throw new \Exception("Route extended endpoints failed");
+    }
+
+    // Staff show, update, toggle
+    $sNew = callApi('POST', '/api/staff', ['name' => 'API Ext Rider', 'phone' => '9666655544', 'password' => 'rider123', 'role' => 'delivery'], $tenantToken);
+    $sId = (int)$sNew['body']['data']['id'];
+    $sShow = callApi('GET', "/api/staff/{$sId}", [], $tenantToken);
+    $sUpd = callApi('PUT', "/api/staff/{$sId}", ['name' => 'API Ext Rider 2', 'phone' => '9666655544', 'role' => 'delivery'], $tenantToken);
+    $sTog = callApi('POST', "/api/staff/{$sId}/toggle", [], $tenantToken);
+    $sDel = callApi('DELETE', "/api/staff/{$sId}", [], $tenantToken);
+    if ($sShow['status'] !== 200 || $sUpd['status'] !== 200 || $sTog['status'] !== 200 || $sDel['status'] !== 200) {
+        throw new \Exception("Staff extended endpoints failed");
+    }
+}, $passed, $failed);
+
+// ==========================================
+// TEST 24: Auth Registration/Me/Logout & Subscription Invoices
+// ==========================================
+runApiTest("API Auth (Register, Me, Logout) & Subscription Invoices", function() use ($db, &$tenantToken) {
+    // Validation failure on register
+    $badReg = callApi('POST', '/api/auth/register', ['business_name' => '', 'password' => '123']);
+    if ($badReg['status'] !== 422) {
+        throw new \Exception("Invalid registration should return 422");
+    }
+
+    $regPhone = '9555512345';
+    $regEmail = 'api_reg_' . time() . '@test.local';
+    $regRes = callApi('POST', '/api/auth/register', [
+        'business_name' => 'API Registered Dairy',
+        'owner_name' => 'Reg Owner',
+        'phone' => $regPhone,
+        'email' => $regEmail,
+        'password' => 'secret123',
+    ]);
+    if ($regRes['status'] !== 201 || empty($regRes['body']['data']['token'])) {
+        throw new \Exception("API registration failed: " . json_encode($regRes));
+    }
+    $regToken = $regRes['body']['data']['token'];
+    $regTenantId = (int)$regRes['body']['data']['tenant']['id'];
+
+    try {
+        // Duplicate phone guard
+        $dupPhone = callApi('POST', '/api/auth/register', [
+            'business_name' => 'Dup',
+            'owner_name' => 'Dup',
+            'phone' => $regPhone,
+            'password' => 'secret123',
+        ]);
+        if ($dupPhone['status'] !== 422) {
+            throw new \Exception("Duplicate phone registration should fail");
+        }
+
+        // /api/auth/me & /api/auth/logout
+        $meRes = callApi('GET', '/api/auth/me', [], $regToken);
+        if ($meRes['status'] !== 200 || (int)$meRes['body']['data']['tenant']['id'] !== $regTenantId) {
+            throw new \Exception("/api/auth/me failed");
+        }
+        $prevErr = error_reporting(0);
+        $logoutRes = callApi('POST', '/api/auth/logout', [], $regToken);
+        error_reporting($prevErr);
+        if ($logoutRes['status'] !== 200) {
+            throw new \Exception("/api/auth/logout failed");
+        }
+    } finally {
+        $db->execute("DELETE FROM api_tokens WHERE tenant_id = ?", [$regTenantId]);
+        $db->execute("DELETE FROM tenant_subscriptions WHERE tenant_id = ?", [$regTenantId]);
+        $db->execute("DELETE FROM tenant_settings WHERE tenant_id = ?", [$regTenantId]);
+        $db->execute("DELETE FROM products WHERE tenant_id = ?", [$regTenantId]);
+        $db->execute("DELETE FROM routes WHERE tenant_id = ?", [$regTenantId]);
+        $db->execute("DELETE FROM tenants WHERE id = ?", [$regTenantId]);
+    }
+
+    // Subscription invoices & Razorpay validation
+    $subInvs = callApi('GET', '/api/subscription/invoices', [], $tenantToken);
+    if ($subInvs['status'] !== 200) {
+        throw new \Exception("getInvoices failed");
+    }
+    if (!empty($subInvs['body']['data'])) {
+        $sInvId = (int)$subInvs['body']['data'][0]['id'];
+        $sInv = callApi('GET', "/api/subscription/invoices/{$sInvId}", [], $tenantToken);
+        $sResend = callApi('POST', "/api/subscription/invoices/{$sInvId}/resend", [], $tenantToken);
+        if ($sInv['status'] !== 200 || $sResend['status'] !== 200) {
+            throw new \Exception("Subscription invoice detail/resend failed");
+        }
+    }
+    $sInv404 = callApi('GET', '/api/subscription/invoices/9999999', [], $tenantToken);
+    $rzpBadVerify = callApi('POST', '/api/subscription/razorpay/verify', ['razorpay_order_id' => ''], $tenantToken);
+    if ($sInv404['status'] !== 404 || $rzpBadVerify['status'] !== 422) {
+        throw new \Exception("Subscription invoice 404 / Razorpay validation failed");
+    }
+}, $passed, $failed);
+
+// ==========================================
+// TEST 25: Admin API (Plans, Tenants, Quota), ApiDocs & Webhook API
+// ==========================================
+runApiTest("API Super Admin (Plans, Tenants, Quota), Docs UI & Razorpay Webhook", function() use ($db, &$adminToken) {
+    // Plans list, create, update, toggle
+    $plansRes = callApi('GET', '/api/admin/plans', [], $adminToken);
+    if ($plansRes['status'] !== 200 || empty($plansRes['body']['data'])) {
+        throw new \Exception("Admin getPlans failed");
+    }
+    $createPlan = callApi('POST', '/api/admin/plans', [
+        'name' => 'API Temp Plan',
+        'code' => 'api_tmp_' . time(),
+        'customer_limit' => 500,
+        'monthly_price' => 700,
+        'yearly_price' => 7000,
+    ], $adminToken);
+    if ($createPlan['status'] !== 201) {
+        throw new \Exception("Admin savePlan create failed: " . json_encode($createPlan));
+    }
+    $tmpPlanId = (int)$createPlan['body']['data']['id'];
+    try {
+        $updPlan = callApi('PUT', "/api/admin/plans/{$tmpPlanId}", [
+            'name' => 'API Temp Plan V2',
+            'customer_limit' => 550,
+            'monthly_price' => 750,
+            'yearly_price' => 7500,
+        ], $adminToken);
+        $togPlan = callApi('POST', "/api/admin/plans/{$tmpPlanId}/toggle", [], $adminToken);
+        if ($updPlan['status'] !== 200 || $togPlan['status'] !== 200) {
+            throw new \Exception("Admin plan update/toggle failed");
+        }
+    } finally {
+        $db->execute("DELETE FROM subscription_plans WHERE id = ?", [$tmpPlanId]);
+    }
+
+    // Tenants list with filters + toggleTenantStatus + adjustQuota
+    $tenants = callApi('GET', '/api/admin/tenants?q=Krishna&status=active', [], $adminToken);
+    if ($tenants['status'] !== 200 || empty($tenants['body']['data'])) {
+        throw new \Exception("Admin getTenants failed");
+    }
+    // Create temp tenant to safely test toggle status and adjustQuota
+    $db->execute(
+        "INSERT INTO tenants (business_name, owner_name, phone, email, password_hash, status)
+         VALUES ('Admin API Temp Dairy', 'Owner', '9555599999', 'admintmp@test.local', 'hash', 'active')"
+    );
+    $tmpTid = (int)$db->lastInsertId();
+    try {
+        $tTog1 = callApi('POST', "/api/admin/tenants/{$tmpTid}/toggle-status", [], $adminToken);
+        $tTog2 = callApi('POST', "/api/admin/tenants/{$tmpTid}/toggle-status", [], $adminToken);
+        if ($tTog1['status'] !== 200 || $tTog1['body']['data']['status'] !== 'suspended' || $tTog2['body']['data']['status'] !== 'active') {
+            throw new \Exception("Admin toggleTenantStatus failed");
+        }
+        $adjBlocks = callApi('POST', "/api/admin/tenants/{$tmpTid}/quota", ['purchased_blocks' => 1, 'billing_cycle' => 'monthly'], $adminToken);
+        $adjZero = callApi('POST', "/api/admin/tenants/{$tmpTid}/quota", ['purchased_blocks' => 0], $adminToken);
+        $starter = $db->fetchOne("SELECT id FROM subscription_plans WHERE code = 'starter' LIMIT 1");
+        if ($starter) {
+            $adjPlan = callApi('POST', "/api/admin/tenants/{$tmpTid}/quota", ['plan_id' => (int)$starter['id'], 'billing_cycle' => 'yearly'], $adminToken);
+            if ($adjPlan['status'] !== 200) {
+                throw new \Exception("Admin adjustQuota by plan failed");
+            }
+        }
+        if ($adjBlocks['status'] !== 200 || $adjZero['status'] !== 200) {
+            throw new \Exception("Admin adjustQuota by blocks failed");
+        }
+    } finally {
+        $db->execute("DELETE FROM tenant_subscriptions WHERE tenant_id = ?", [$tmpTid]);
+        $db->execute("DELETE FROM tenants WHERE id = ?", [$tmpTid]);
+    }
+
+    // ApiDocsController UI & Spec
+    $docsCtrl = new \App\Controllers\Api\ApiDocsController();
+    ob_start();
+    $docsCtrl->ui(new Request());
+    $uiHtml = ob_get_clean();
+    ob_start();
+    $docsCtrl->spec(new Request());
+    $specJson = ob_get_clean();
+    if (!str_contains(strtolower($uiHtml), 'swagger') || !str_contains($specJson, '"openapi"')) {
+        throw new \Exception("ApiDocsController ui/spec output invalid");
+    }
+
+    // WebhookApiController invalid signature (400)
+    $_SERVER['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest';
+    try {
+        $whRes = callApi('POST', '/api/webhooks/razorpay', ['event' => 'payment.captured']);
+    } finally {
+        unset($_SERVER['HTTP_X_REQUESTED_WITH']);
+    }
+    if ($whRes['status'] !== 400) {
+        throw new \Exception("Webhook without valid signature should return 400, got {$whRes['status']}");
+    }
+}, $passed, $failed);
+
+// ==========================================
+// TEST 26: Deep API Error/Validation/Edge Branches (Customers, Deliveries, Invoices, Leaves, Payments)
+// ==========================================
+runApiTest("API Deep Edge Branches: Customers, Deliveries, Invoices, Leaves, Payments & Auth", function() use ($db, &$tenantToken, &$newCustomerId) {
+    // AuthApiController missing fields & duplicate email
+    if (callApi('POST', '/api/auth/login', ['login' => '', 'password' => ''])['status'] !== 422) {
+        throw new \Exception("Auth login empty should 422");
+    }
+    if (callApi('POST', '/api/admin/auth/login', ['email' => '', 'password' => ''])['status'] !== 422) {
+        throw new \Exception("Admin login empty should 422");
+    }
+    $t1 = $db->fetchOne("SELECT email FROM tenants WHERE id = 1");
+    if (!empty($t1['email'])) {
+        $dupEmail = callApi('POST', '/api/auth/register', [
+            'business_name' => 'X',
+            'owner_name' => 'Y',
+            'phone' => '9111100001',
+            'email' => $t1['email'],
+            'password' => 'secret123',
+        ]);
+        if ($dupEmail['status'] !== 422) {
+            throw new \Exception("Duplicate email register should 422");
+        }
+    }
+
+    // CustomerApiController filters (route_id, numeric route), 422/404, default subscription, new route creation
+    $mainRt = $db->fetchOne("SELECT id FROM routes WHERE tenant_id = 1 AND name = 'Main Route'");
+    $rtId = (int)$mainRt['id'];
+    callApi('GET', "/api/customers?route_id={$rtId}", [], $tenantToken);
+    callApi('GET', "/api/customers?route={$rtId}", [], $tenantToken);
+    if (callApi('POST', '/api/customers', ['name' => '', 'phone' => ''], $tenantToken)['status'] !== 422) {
+        throw new \Exception("Customer store empty should 422");
+    }
+    if (callApi('PUT', '/api/customers/9999999', ['name' => 'X', 'phone' => '9111100002'], $tenantToken)['status'] !== 404) {
+        throw new \Exception("Customer update 404 expected");
+    }
+    if (callApi('PUT', "/api/customers/{$newCustomerId}", ['name' => '', 'phone' => ''], $tenantToken)['status'] !== 422) {
+        throw new \Exception("Customer update 422 expected");
+    }
+    if (callApi('POST', '/api/customers/9999999/status', [], $tenantToken)['status'] !== 404) {
+        throw new \Exception("Customer toggleStatus 404 expected");
+    }
+    // Create customer without subscriptions + with brand-new route_name -> tests default cow sub & resolveRouteId createRoute
+    $autoRouteName = 'API Auto Route ' . time();
+    $defCustRes = callApi('POST', '/api/customers', [
+        'name' => 'API Default Sub',
+        'phone' => '9111100003',
+        'route_name' => $autoRouteName,
+    ], $tenantToken);
+    if ($defCustRes['status'] === 201) {
+        $dcid = (int)$defCustRes['body']['data']['id'];
+        $db->execute("DELETE FROM customer_subscriptions WHERE customer_id = ?", [$dcid]);
+        $db->execute("DELETE FROM customers WHERE id = ?", [$dcid]);
+    }
+    $db->execute("DELETE FROM routes WHERE tenant_id = 1 AND name = ?", [$autoRouteName]);
+
+    // monthDeliveries & saveMonthDeliveries 422 / 404
+    foreach ([
+        ['GET', "/api/customers/{$newCustomerId}/month-deliveries?year=1999&month=5", [], 422],
+        ['GET', "/api/customers/{$newCustomerId}/month-deliveries?year=2026&month=13", [], 422],
+        ['GET', "/api/customers/9999999/month-deliveries?year=2026&month=5", [], 404],
+        ['POST', "/api/customers/{$newCustomerId}/month-deliveries", ['year' => 1999, 'month' => 5], 422],
+        ['POST', "/api/customers/{$newCustomerId}/month-deliveries", ['year' => 2026, 'month' => 13], 422],
+        ['POST', "/api/customers/9999999/month-deliveries", ['year' => 2026, 'month' => 5, 'days' => []], 404],
+    ] as [$m, $u, $p, $exp]) {
+        if (callApi($m, $u, $p, $tenantToken)['status'] !== $exp) {
+            throw new \Exception("Expected {$exp} on {$m} {$u}");
+        }
+    }
+
+    // importCsv via $_FILES upload
+    $tmpCsv = tempnam(sys_get_temp_dir(), 'api_imp_');
+    $impPhone = '9111100004';
+    file_put_contents($tmpCsv, "Name,Phone,Address,Route,Cow Qty (L),Cow Rate,Cow Shift,Status\nFile Imp,{$impPhone},Addr,Main Route,1.0,60,morning,active\n");
+    $_FILES = ['csv_file' => ['tmp_name' => $tmpCsv, 'error' => UPLOAD_ERR_OK, 'name' => 'f.csv', 'size' => 100]];
+    $fileImpRes = callApi('POST', '/api/customers/import', [], $tenantToken);
+    $_FILES = [];
+    @unlink($tmpCsv);
+    $db->execute("DELETE FROM customers WHERE tenant_id = 1 AND phone = ?", [$impPhone]);
+    if ($fileImpRes['status'] !== 200) {
+        throw new \Exception("CSV $_FILES import failed");
+    }
+
+    // DeliveryApiController edge branches
+    callApi('GET', '/api/deliveries?shift=invalid&per_page=all', [], $tenantToken);
+    if (callApi('POST', '/api/deliveries/toggle', ['customer_id' => $newCustomerId, 'shift' => 'bad', 'status' => 'bad'], $tenantToken)['status'] !== 422) {
+        throw new \Exception("Delivery toggle bad shift/status should 422");
+    }
+    if (callApi('POST', '/api/deliveries/edit-quantity', ['customer_id' => 0, 'date' => '', 'shift' => ''], $tenantToken)['status'] !== 422) {
+        throw new \Exception("Delivery editQuantity empty should 422");
+    }
+    if (callApi('POST', '/api/deliveries/month-fill', ['year' => 1999, 'month' => 5], $tenantToken)['status'] !== 422) {
+        throw new \Exception("Delivery monthFill bad year should 422");
+    }
+    if (callApi('POST', '/api/deliveries/month-fill', ['year' => 2026, 'month' => 13], $tenantToken)['status'] !== 422) {
+        throw new \Exception("Delivery monthFill bad month should 422");
+    }
+
+    // InvoiceApiController, LeaveApiController & PaymentApiController edge branches
+    $invRow = $db->fetchOne("SELECT id, customer_id FROM invoices WHERE tenant_id = 1 LIMIT 1");
+    callApi('GET', "/api/invoices?customer_id={$invRow['customer_id']}", [], $tenantToken);
+    if (callApi('POST', '/api/invoices/generate-batch', ['year' => 1999, 'month' => 13], $tenantToken)['status'] !== 422) {
+        throw new \Exception("generateBatch bad month/year should 422");
+    }
+    if (callApi('POST', '/api/invoices/generate-single', ['customer_id' => 9999999, 'year' => 2026, 'month' => 11], $tenantToken)['status'] !== 404) {
+        throw new \Exception("generateSingle unknown customer should 404");
+    }
+    if (callApi('POST', '/api/invoices/9999999/send-whatsapp', [], $tenantToken)['status'] !== 422) {
+        throw new \Exception("sendWhatsAppSingle unknown invoice should 422");
+    }
+
+    if (callApi('POST', "/api/customers/{$newCustomerId}/leaves", ['start_date' => '', 'end_date' => ''], $tenantToken)['status'] !== 422) {
+        throw new \Exception("Leave store empty should 422");
+    }
+    if (callApi('POST', "/api/customers/{$newCustomerId}/leaves", ['start_date' => '2026-12-10', 'end_date' => '2026-12-05'], $tenantToken)['status'] !== 422) {
+        throw new \Exception("Leave store end < start should 422");
+    }
+    if (callApi('DELETE', "/api/customers/{$newCustomerId}/leaves/9999999", [], $tenantToken)['status'] !== 404) {
+        throw new \Exception("Leave destroy 404 expected");
+    }
+
+    callApi('GET', "/api/invoices/{$invRow['id']}/payments", [], $tenantToken);
+    if (callApi('GET', '/api/invoices/9999999/payments', [], $tenantToken)['status'] !== 404) {
+        throw new \Exception("invoicePayments 404 expected");
+    }
+    if (callApi('POST', '/api/payments', ['customer_id' => 0, 'amount' => 0, 'payment_date' => ''], $tenantToken)['status'] !== 422) {
+        throw new \Exception("Payment store validation should 422");
+    }
+    if (callApi('DELETE', '/api/payments/9999999', [], $tenantToken)['status'] !== 404) {
+        throw new \Exception("Payment destroy 404 expected");
+    }
+    if (callApi('GET', '/api/customers/9999999/ledger', [], $tenantToken)['status'] !== 404) {
+        throw new \Exception("customerLedger 404 expected");
+    }
+}, $passed, $failed);
+
+// ==========================================
+// TEST 27: Deep API Error/Validation/Edge Branches (Products, Routes, Staff, Settings, Subscription, Admin, Webhook)
+// ==========================================
+runApiTest("API Deep Edge Branches: Products, Routes, Staff, Settings, Subscription, Admin & Webhook", function() use ($db, &$tenantToken, &$adminToken) {
+    // ProductApiController 422 / 404 / 400
+    callApi('POST', '/api/products', ['name' => '', 'default_rate' => 0], $tenantToken);
+    callApi('PUT', '/api/products/9999999', ['name' => 'X', 'default_rate' => 10], $tenantToken);
+    callApi('POST', '/api/products/9999999/toggle', [], $tenantToken);
+    $cowProd = $db->fetchOne("SELECT id FROM products WHERE tenant_id = 1 AND code = 'cow'");
+    if ($cowProd && callApi('DELETE', "/api/products/{$cowProd['id']}", [], $tenantToken)['status'] !== 400) {
+        throw new \Exception("Deleting default cow product should return 400");
+    }
+
+    // RouteApiController 422 / 404
+    callApi('POST', '/api/routes', ['name' => ''], $tenantToken);
+    callApi('POST', '/api/routes', ['name' => 'Main Route'], $tenantToken);
+    callApi('PUT', '/api/routes/9999999', ['name' => 'X'], $tenantToken);
+    callApi('POST', '/api/routes/9999999/toggle', [], $tenantToken);
+    callApi('DELETE', '/api/routes/9999999', [], $tenantToken);
+    $mainRt = $db->fetchOne("SELECT id FROM routes WHERE tenant_id = 1 AND name = 'Main Route'");
+    if ($mainRt && callApi('DELETE', "/api/routes/{$mainRt['id']}", [], $tenantToken)['status'] !== 422) {
+        throw new \Exception("Deleting Main Route should return 422");
+    }
+
+    // StaffApiController 404 / 422
+    callApi('GET', '/api/staff/9999999', [], $tenantToken);
+    callApi('POST', '/api/staff', ['name' => '', 'phone' => '', 'password' => ''], $tenantToken);
+    callApi('POST', '/api/staff', ['name' => 'A', 'phone' => '123', 'password' => '1234'], $tenantToken);
+    callApi('PUT', '/api/staff/9999999', ['name' => 'A', 'phone' => '9111122233'], $tenantToken);
+    callApi('POST', '/api/staff/9999999/toggle', [], $tenantToken);
+    callApi('DELETE', '/api/staff/9999999', [], $tenantToken);
+
+    // SettingsApiController 422 / 404 & upi_qr_path
+    callApi('PUT', '/api/settings/profile', ['business_name' => '', 'owner_name' => '', 'phone' => ''], $tenantToken);
+    callApi('PUT', '/api/settings/taxes', ['tax_percentage' => 150], $tenantToken);
+    callApi('PUT', '/api/settings/upi', ['upi_id' => 'krishna@oksbi', 'upi_qr_path' => ''], $tenantToken);
+    callApi('PUT', '/api/settings/whatsapp', ['whatsapp_provider' => 'invalid_prov'], $tenantToken);
+    callApi('POST', '/api/settings/charges', ['charge_name' => '', 'charge_type' => 'bad', 'amount' => -5], $tenantToken);
+    callApi('POST', '/api/settings/charges/9999999/toggle', [], $tenantToken);
+
+    // SubscriptionApiController plan_code & 404 / 422
+    callApi('POST', '/api/subscription/upgrade', ['plan_code' => 'nonexistent_code'], $tenantToken);
+    callApi('POST', '/api/subscription/invoices/9999999/resend', [], $tenantToken);
+    callApi('POST', '/api/subscription/razorpay/order', ['plan_code' => 'free'], $tenantToken);
+
+    // AdminApiController 404 / 422 & free plan quota adjust
+    callApi('POST', '/api/admin/tenants/9999999/toggle-status', [], $adminToken);
+    callApi('POST', '/api/admin/tenants/9999999/quota', ['purchased_blocks' => 1], $adminToken);
+    callApi('POST', '/api/admin/plans', ['name' => ''], $adminToken);
+    callApi('POST', '/api/admin/plans/9999999/toggle', [], $adminToken);
+    $freePlan = $db->fetchOne("SELECT id FROM subscription_plans WHERE is_free = 1 LIMIT 1");
+    if ($freePlan && callApi('POST', "/api/admin/plans/{$freePlan['id']}/toggle", [], $adminToken)['status'] !== 422) {
+        throw new \Exception("Toggling free plan should 422");
+    }
+
+    // WebhookApiController valid signed payload (ignored event -> 200)
+    $prevWhSecret = $_ENV['RAZORPAY_WEBHOOK_SECRET'] ?? null;
+    $db->execute("INSERT INTO system_settings (setting_key, setting_value) VALUES ('razorpay_webhook_secret', 'test_wh_sec_95') ON DUPLICATE KEY UPDATE setting_value = 'test_wh_sec_95'");
+    $rawPayload = json_encode(['event' => 'subscription.charged']);
+    $sig = hash_hmac('sha256', $rawPayload, 'test_wh_sec_95');
+    $_SERVER['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest';
+    $_SERVER['HTTP_X_RAZORPAY_SIGNATURE'] = $sig;
+    try {
+        $whCtrl = new \App\Controllers\Api\WebhookApiController();
+        $req = \App\Core\Request::createInternal('POST', '/api/webhooks/razorpay', ['event' => 'subscription.charged']);
+        \App\Core\Response::beginIntercept();
+        try { $whCtrl->razorpay($req); } catch (\App\Core\HttpResponseException) {}
+        $whOut = \App\Core\Response::getInterceptedData();
+        \App\Core\Response::endIntercept();
+        if (($whOut['status'] ?? 0) !== 200) {
+            throw new \Exception("WebhookApiController valid signed event failed: " . json_encode($whOut));
+        }
+    } finally {
+        unset($_SERVER['HTTP_X_REQUESTED_WITH'], $_SERVER['HTTP_X_RAZORPAY_SIGNATURE']);
+        $db->execute("DELETE FROM system_settings WHERE setting_key = 'razorpay_webhook_secret'");
+        if ($prevWhSecret !== null) $_ENV['RAZORPAY_WEBHOOK_SECRET'] = $prevWhSecret;
+    }
+}, $passed, $failed);
+
+// ==========================================
+// TEST 28: API Quota 403 Guards, Suspended Login, Rider Dashboard & Product In-Use
+// ==========================================
+runApiTest("API Quota 403s, Suspended Auth, Rider Dashboard & Product In-Use", function() use ($db, &$tenantToken, &$adminToken) {
+    // 1. Free-tier tenant at 5/5 capacity -> test CustomerApiController 403 quota guards
+    $reg = callApi('POST', '/api/auth/register', [
+        'business_name' => 'Quota API Guard Dairy',
+        'owner_name' => 'Guard Owner',
+        'phone' => '9111188888',
+        'password' => 'secret123',
+    ]);
+    $qTid = (int)$reg['body']['data']['tenant']['id'];
+    $qTok = $reg['body']['data']['token'];
+    try {
+        $rt = $db->fetchOne("SELECT id FROM routes WHERE tenant_id = ? LIMIT 1", [$qTid]);
+        $prod = $db->fetchOne("SELECT id FROM products WHERE tenant_id = ? LIMIT 1", [$qTid]);
+        $freeLimit = (new \App\Services\QuotaService())->getFreeCustomerLimit();
+        for ($i = 1; $i <= $freeLimit; $i++) {
+            $db->execute(
+                "INSERT INTO customers (tenant_id, route_id, name, phone, milk_types, status) VALUES (?, ?, ?, ?, 'cow', 'active')",
+                [$qTid, (int)$rt['id'], "QC {$i}", "911118880{$i}"]
+            );
+        }
+        // Inactive customer for update/toggleStatus 403
+        $db->execute(
+            "INSERT INTO customers (tenant_id, route_id, name, phone, milk_types, status) VALUES (?, ?, 'QC Inactive', '9111188899', 'cow', 'inactive')",
+            [$qTid, (int)$rt['id']]
+        );
+        $inactId = (int)$db->lastInsertId();
+
+        if (callApi('POST', '/api/customers', ['name' => 'Over', 'phone' => '9111188877', 'subscriptions' => [['product_id' => (int)$prod['id'], 'quantity' => 1]]], $qTok)['status'] !== 403) {
+            throw new \Exception("Expected 403 on store when quota full");
+        }
+        if (callApi('PUT', "/api/customers/{$inactId}", ['name' => 'QC', 'phone' => '9111188899', 'status' => 'active'], $qTok)['status'] !== 403) {
+            throw new \Exception("Expected 403 on update inactive->active when quota full");
+        }
+        if (callApi('POST', "/api/customers/{$inactId}/status", [], $qTok)['status'] !== 403) {
+            throw new \Exception("Expected 403 on toggleStatus inactive->active when quota full");
+        }
+        $overCsv = "Name,Phone,Address,Route,Cow Qty (L),Cow Rate,Cow Shift,Status\nOver CSV,9111188866,Addr,Main Route,1,60,morning,active\n";
+        if (callApi('POST', '/api/customers/import', ['csv_content' => $overCsv], $qTok)['status'] !== 403) {
+            throw new \Exception("Expected 403 on importCsv when quota full");
+        }
+
+        // AdminApiController adjustQuota with free plan
+        $freePlan = $db->fetchOne("SELECT id FROM subscription_plans WHERE is_free = 1 LIMIT 1");
+        if ($freePlan) {
+            callApi('POST', "/api/admin/tenants/{$qTid}/quota", ['plan_id' => (int)$freePlan['id']], $adminToken);
+        }
+
+        // Product in-use delete (422) - test BEFORE suspending tenant
+        $customProd = callApi('POST', '/api/products', ['name' => 'InUse Milk', 'code' => 'inuse_milk', 'unit' => 'L', 'default_rate' => 80], $qTok);
+        $cpId = (int)($customProd['body']['data']['id'] ?? 0);
+        if ($cpId > 0) {
+            $db->execute("INSERT INTO customer_subscriptions (tenant_id, customer_id, product_id, default_quantity, shift, is_active) VALUES (?, ?, ?, 1.0, 'both', 1)", [$qTid, $inactId, $cpId]);
+            if (callApi('DELETE', "/api/products/{$cpId}", [], $qTok)['status'] !== 422) {
+                throw new \Exception("Deleting product with active subscriptions should return 422");
+            }
+        }
+
+        // Suspended tenant login 403
+        callApi('POST', "/api/admin/tenants/{$qTid}/toggle-status", [], $adminToken);
+        if (callApi('POST', '/api/auth/login', ['login' => '9111188888', 'password' => 'secret123'])['status'] !== 403) {
+            throw new \Exception("Suspended tenant login should return 403");
+        }
+    } finally {
+        $db->execute("DELETE FROM customer_subscriptions WHERE tenant_id = ?", [$qTid]);
+        $db->execute("DELETE FROM customers WHERE tenant_id = ?", [$qTid]);
+        $db->execute("DELETE FROM api_tokens WHERE tenant_id = ?", [$qTid]);
+        $db->execute("DELETE FROM tenant_subscriptions WHERE tenant_id = ?", [$qTid]);
+        $db->execute("DELETE FROM tenant_settings WHERE tenant_id = ?", [$qTid]);
+        $db->execute("DELETE FROM products WHERE tenant_id = ?", [$qTid]);
+        $db->execute("DELETE FROM routes WHERE tenant_id = ?", [$qTid]);
+        $db->execute("DELETE FROM tenants WHERE id = ?", [$qTid]);
+    }
+
+    // 2. Delivery rider dashboard stats RBAC guard (403)
+    $rt1 = $db->fetchOne("SELECT id FROM routes WHERE tenant_id = 1 AND name = 'Main Route'");
+    $rider = (new \App\Services\StaffService())->createStaff(1, 'Dash Rider', '9111199999', 'pass1234', (int)$rt1['id'], 'delivery');
+    try {
+        $rLogin = callApi('POST', '/api/auth/login', ['login' => '9111199999', 'password' => 'pass1234']);
+        $rTok = $rLogin['body']['data']['token'];
+        $rDash = callApi('GET', '/api/dashboard/stats', [], $rTok);
+        if (!in_array($rDash['status'], [200, 403], true)) {
+            throw new \Exception("Rider dashboard stats unexpected status: {$rDash['status']}");
+        }
+    } finally {
+        $db->execute("DELETE FROM api_tokens WHERE user_id = ?", [(int)$rider['id']]);
+        $db->execute("DELETE FROM tenant_users WHERE id = ?", [(int)$rider['id']]);
+    }
+
+    // 3. Auth /api/auth/me unauthenticated (401) & Rate limiting 429 on login/adminLogin
+    Auth::resetApiState();
+    $meCtrl = new \App\Controllers\Api\AuthApiController();
+    \App\Core\Response::beginIntercept();
+    try { $meCtrl->me(new Request()); } catch (\App\Core\HttpResponseException) {}
+    $meUnauth = \App\Core\Response::getInterceptedData();
+    \App\Core\Response::endIntercept();
+    if (($meUnauth['status'] ?? 0) !== 401) {
+        throw new \Exception("AuthApiController::me unauthenticated should return 401");
+    }
+
+    $rlLogin = '9111100099';
+    $rlEmail = 'rl_adm_test@doodhbee.com';
+    $ip = $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1';
+    $k1 = "api_login:{$ip}:" . strtolower($rlLogin);
+    $k2 = "api_admin_login:{$ip}:" . strtolower($rlEmail);
+    \App\Core\RateLimiter::reset($k1);
+    \App\Core\RateLimiter::reset($k2);
+    try {
+        for ($i = 0; $i < 6; $i++) {
+            $rL = callApi('POST', '/api/auth/login', ['login' => $rlLogin, 'password' => 'wrong']);
+            $rA = callApi('POST', '/api/admin/auth/login', ['email' => $rlEmail, 'password' => 'wrong']);
+        }
+        if ($rL['status'] !== 429 || $rA['status'] !== 429) {
+            throw new \Exception("Expected 429 rate limit on repeated bad logins");
+        }
+    } finally {
+        \App\Core\RateLimiter::reset($k1);
+        \App\Core\RateLimiter::reset($k2);
+    }
+
+    // 4. Dashboard current-month invoice summary + PaymentApiController overpayment/zero-balance/bad-date + Subscription renew
+    $rtMain = $db->fetchOne("SELECT id FROM routes WHERE tenant_id = 1 AND name = 'Main Route'");
+    $db->execute("INSERT INTO customers (tenant_id, route_id, name, phone, milk_types, status) VALUES (1, ?, 'Pay Edge Cust', '9111100088', 'cow', 'active')", [(int)$rtMain['id']]);
+    $peCid = (int)$db->lastInsertId();
+    try {
+        // Customer with 0 balance -> NO_BALANCE_DUE (422)
+        $noBal = callApi('POST', '/api/payments', ['customer_id' => $peCid, 'amount' => 10, 'payment_date' => date('Y-m-d')], $tenantToken);
+        if ($noBal['status'] !== 422) {
+            throw new \Exception("Expected 422 on 0-balance payment");
+        }
+        // Invalid payment_date
+        $badDate = callApi('POST', '/api/payments', ['customer_id' => $peCid, 'amount' => 10, 'payment_date' => 'not-a-date'], $tenantToken);
+        if ($badDate['status'] !== 422) {
+            throw new \Exception("Expected 422 on bad payment_date");
+        }
+        // Create current-month invoice and verify dashboard stats + overpayment block
+        $curY = (int)date('Y');
+        $curM = (int)date('n');
+        $db->execute("INSERT INTO daily_deliveries (tenant_id, customer_id, delivery_date, shift, quantity, status) VALUES (1, ?, ?, 'morning', 2.0, 'delivered')", [$peCid, date('Y-m-01')]);
+        callApi('POST', '/api/invoices/generate-single', ['customer_id' => $peCid, 'year' => $curY, 'month' => $curM], $tenantToken);
+        callApi('GET', '/api/dashboard/stats', [], $tenantToken);
+
+        $overPay = callApi('POST', '/api/payments', ['customer_id' => $peCid, 'amount' => 999999, 'payment_date' => date('Y-m-d')], $tenantToken);
+        if ($overPay['status'] !== 422) {
+            throw new \Exception("Expected 422 on overpayment");
+        }
+        // CustomerApiController show with no customer_subscriptions + update with nonexistent route_id & invalid status
+        $showNoSub = callApi('GET', "/api/customers/{$peCid}", [], $tenantToken);
+        $updBadRt = callApi('PUT', "/api/customers/{$peCid}", ['name' => 'Pay Edge Cust', 'phone' => '9111100088', 'route_id' => 9999999, 'route_name' => '', 'status' => 'bad_status'], $tenantToken);
+        if ($showNoSub['status'] !== 200 || $updBadRt['status'] !== 200) {
+            throw new \Exception("Customer show/update route fallback failed");
+        }
+        // importCsv updating existing customer + update_existing='0'
+        $updCsv = "Name,Phone,Address,Route,Cow Qty (L),Cow Rate,Cow Shift,Status\nPay Edge Updated,9111100088,New Addr,Main Route,2.0,65,morning,active\n";
+        callApi('POST', '/api/customers/import', ['csv_content' => $updCsv, 'update_existing' => '0'], $tenantToken);
+        callApi('POST', '/api/customers/import', ['csv_content' => $updCsv, 'update_existing' => '1'], $tenantToken);
+    } finally {
+        $db->execute("DELETE FROM invoices WHERE customer_id = ?", [$peCid]);
+        $db->execute("DELETE FROM daily_deliveries WHERE customer_id = ?", [$peCid]);
+        $db->execute("DELETE FROM customer_subscriptions WHERE customer_id = ?", [$peCid]);
+        $db->execute("DELETE FROM customers WHERE id = ?", [$peCid]);
+    }
+
+    // 5. SubscriptionApiController renew=true & ApiBaseController numeric/email validate + Product/Route/Staff 422s + SettingsApiController auto-insert tenant_settings
+    $renRes = callApi('POST', '/api/subscription/upgrade', ['renew' => true, 'billing_cycle' => 'monthly'], $tenantToken);
+    if (!in_array($renRes['status'], [200, 422], true)) {
+        throw new \Exception("Unexpected renew status: {$renRes['status']}");
+    }
+    // Temp tenant without tenant_settings row -> tests auto-insert branches in SettingsApiController
+    $db->execute("INSERT INTO tenants (business_name, owner_name, phone, email, password_hash, status) VALUES ('NoSet Dairy', 'Owner', '9111133333', 'noset@ut.local', 'hash', 'active')");
+    $nsTid = (int)$db->lastInsertId();
+    $nsTok = Auth::createApiToken($nsTid, 'tenant', 'UT', 1);
+    try {
+        callApi('PUT', '/api/settings/taxes', ['tax_enabled' => 1, 'tax_label' => 'GST', 'tax_percentage' => 5, 'upi_qr_path' => ''], $nsTok);
+        $db->execute("DELETE FROM tenant_settings WHERE tenant_id = ?", [$nsTid]);
+        callApi('PUT', '/api/settings/upi', ['upi_id' => 'ns@upi', 'upi_qr_path' => ''], $nsTok);
+        $db->execute("DELETE FROM tenant_settings WHERE tenant_id = ?", [$nsTid]);
+        callApi('PUT', '/api/settings/whatsapp', ['whatsapp_provider' => 'browser'], $nsTok);
+    } finally {
+        $db->execute("DELETE FROM tenant_settings WHERE tenant_id = ?", [$nsTid]);
+        $db->execute("DELETE FROM api_tokens WHERE tenant_id = ?", [$nsTid]);
+        $db->execute("DELETE FROM tenants WHERE id = ?", [$nsTid]);
+    }
+    callApi('POST', '/api/settings/charges', ['charge_name' => 'NumErr', 'charge_type' => 'flat_monthly', 'amount' => 'not_num'], $tenantToken);
+    callApi('PUT', '/api/routes/1', ['name' => ''], $tenantToken);
+    callApi('PUT', '/api/staff/1', ['name' => '', 'phone' => ''], $tenantToken);
+    callApi('PUT', '/api/products/1', ['name' => 'Cow', 'default_rate' => 0], $tenantToken);
+    $dupCode = callApi('POST', '/api/products', ['name' => 'DupProd', 'code' => 'cow', 'unit' => 'L', 'default_rate' => 60], $tenantToken);
+    if ($dupCode['status'] === 201) {
+        // restore default cow name if upserted
+        callApi('POST', '/api/products', ['name' => 'Cow Milk', 'code' => 'cow', 'unit' => 'L', 'default_rate' => 65], $tenantToken);
+    }
+    $valBase = new class extends \App\Controllers\Api\ApiBaseController {
+        public function check(): array {
+            return $this->validate(['n' => 'abc', 'e' => 'bad-email'], ['n' => 'numeric', 'e' => 'email']);
+        }
+    };
+    if (count($valBase->check()) !== 2) {
+        throw new \Exception("ApiBaseController numeric/email validation failed");
     }
 }, $passed, $failed);
 

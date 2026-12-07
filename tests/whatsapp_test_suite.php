@@ -388,6 +388,386 @@ runTest("WhatsApp Gateway Settings API (POST /api/settings/whatsapp)", function(
     }
 }, $passed, $failed);
 
+// TEST 13: Process Queue Dry-Run & Browser Mode Dispatch
+runTest("Process Queue Dry-Run & Browser Mode Dispatch", function() use ($db, $service) {
+    $db->execute("UPDATE tenant_settings SET whatsapp_provider = 'browser', whatsapp_api_token = NULL, whatsapp_phone_number_id = NULL WHERE tenant_id = 1");
+    $inv = $db->fetchOne("SELECT id FROM invoices WHERE tenant_id = 1 LIMIT 1");
+    if (!$inv) {
+        throw new \Exception("No invoice found for queue test");
+    }
+    $invId = (int)$inv['id'];
+    $enq = $service->enqueueInvoices(1, [$invId]);
+    if ($enq['enqueued_count'] < 1) {
+        throw new \Exception("enqueueInvoices failed in processQueue test");
+    }
+    $msgRow = $db->fetchOne("SELECT id FROM whatsapp_messages WHERE tenant_id = 1 AND invoice_id = ? ORDER BY id DESC LIMIT 1", [$invId]);
+    $msgId = (int)$msgRow['id'];
+
+    try {
+        $dry = $service->processQueue(10, 1, true);
+        if ($dry['processed'] < 1 || empty($dry['details'])) {
+            throw new \Exception("processQueue dry-run returned empty");
+        }
+        $live = $service->processQueue(10, 1, false);
+        if ($live['processed'] < 1 || $live['sent'] < 1) {
+            throw new \Exception("processQueue live browser dispatch failed: " . json_encode($live));
+        }
+    } finally {
+        $db->execute("DELETE FROM whatsapp_messages WHERE id = ?", [$msgId]);
+    }
+}, $passed, $failed);
+
+// TEST 14: MailService Full SMTP Handshake & Driver Fallback (Mock Local SMTP Server)
+runTest("MailService Full SMTP Handshake & Fallback Drivers", function () {
+    $mail = new \App\Services\MailService();
+    $savedEnv = [];
+    foreach (['MAIL_DRIVER', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_ENCRYPTION', 'SMTP_USERNAME', 'SMTP_PASSWORD'] as $k) {
+        $savedEnv[$k] = $_ENV[$k] ?? null;
+    }
+
+    try {
+        // 1. Unconfigured SMTP -> skipped
+        $_ENV['MAIL_DRIVER'] = 'smtp';
+        $_ENV['SMTP_HOST'] = '';
+        $_ENV['SMTP_USERNAME'] = '';
+        $_ENV['SMTP_PASSWORD'] = '';
+        $skipRes = $mail->send('user@example.com', 'User', 'Subj', '<p>Hi</p>');
+        if ($skipRes['status'] !== 'skipped') {
+            throw new \Exception("Expected skipped when SMTP unconfigured");
+        }
+
+        // 2. Native mail() driver branch (returns bool depending on local MTA)
+        $_ENV['MAIL_DRIVER'] = 'mail';
+        $mailRes = @$mail->send('user@example.com', 'User', 'Subj', '<p>Hi</p>');
+        if (!isset($mailRes['status'])) {
+            throw new \Exception("Expected status from mail driver");
+        }
+
+        // 3. Spin up tiny ephemeral local SMTP server to cover full SMTP protocol
+        $smtpScript = <<<'PHP'
+$srv = stream_socket_server("tcp://127.0.0.1:0", $errno, $errstr);
+if (!$srv) exit(1);
+$addr = stream_socket_get_name($srv, false);
+echo $addr . "\n";
+fflush(STDOUT);
+$conn = @stream_socket_accept($srv, 5);
+if (!$conn) exit(1);
+fwrite($conn, "220 localhost ESMTP\r\n");
+$inData = false;
+while (($line = fgets($conn, 1024)) !== false) {
+    $t = trim($line);
+    if ($inData) {
+        if ($t === '.') {
+            $inData = false;
+            fwrite($conn, "250 2.0.0 Ok\r\n");
+        }
+        continue;
+    }
+    if (stripos($t, 'EHLO') === 0) fwrite($conn, "250-localhost\r\n250 AUTH LOGIN\r\n");
+    elseif (stripos($t, 'AUTH LOGIN') === 0) {
+        fwrite($conn, "334 VXNlcm5hbWU6\r\n");
+        fgets($conn, 1024);
+        fwrite($conn, "334 UGFzc3dvcmQ6\r\n");
+        fgets($conn, 1024);
+        fwrite($conn, "235 2.7.0 Authentication successful\r\n");
+    }
+    elseif (stripos($t, 'MAIL FROM') === 0 || stripos($t, 'RCPT TO') === 0) fwrite($conn, "250 2.1.0 Ok\r\n");
+    elseif (stripos($t, 'DATA') === 0) { $inData = true; fwrite($conn, "354 End data with <CR><LF>.<CR><LF>\r\n"); }
+    elseif (stripos($t, 'QUIT') === 0) { fwrite($conn, "221 2.0.0 Bye\r\n"); break; }
+    else fwrite($conn, "250 Ok\r\n");
+}
+fclose($conn);
+fclose($srv);
+PHP;
+        $tmpScript = tempnam(sys_get_temp_dir(), 'db_smtp_');
+        file_put_contents($tmpScript, "<?php\n" . $smtpScript);
+        $proc = proc_open('/usr/bin/php8.4 ' . escapeshellarg($tmpScript), [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ], $pipes);
+        $boundAddr = trim((string)fgets($pipes[1], 128));
+        $port = (int)explode(':', $boundAddr)[1];
+
+        $_ENV['MAIL_DRIVER'] = 'smtp';
+        $_ENV['SMTP_HOST'] = '127.0.0.1';
+        $_ENV['SMTP_PORT'] = (string)$port;
+        $_ENV['SMTP_ENCRYPTION'] = 'none';
+        $_ENV['SMTP_USERNAME'] = 'smtpuser';
+        $_ENV['SMTP_PASSWORD'] = 'smtppass';
+
+        $smtpRes = $mail->send('user@example.com', 'User', 'Tax Invoice', '<p>Invoice</p>', [
+            ['filename' => 'inv.pdf', 'content' => '%PDF-1.4', 'mime' => 'application/pdf'],
+        ]);
+        fclose($pipes[0]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($proc);
+        @unlink($tmpScript);
+
+        if (!$smtpRes['success']) {
+            throw new \Exception("Mock SMTP send failed: " . json_encode($smtpRes));
+        }
+
+        // 4. Test SMTP protocol error responses (greeting, EHLO, STARTTLS, AUTH, USER, PASS, MAIL FROM, RCPT TO, DATA, BODY)
+        $errModes = ['greet', 'ehlo', 'starttls', 'auth', 'user', 'pass', 'mail', 'rcpt', 'data', 'body'];
+        $errScript = <<<'PHP'
+$srv = stream_socket_server("tcp://127.0.0.1:0", $errno, $errstr);
+if (!$srv) exit(1);
+echo stream_socket_get_name($srv, false) . "\n";
+fflush(STDOUT);
+$modes = ['greet', 'ehlo', 'starttls', 'auth', 'user', 'pass', 'mail', 'rcpt', 'data', 'body'];
+foreach ($modes as $mode) {
+    $conn = @stream_socket_accept($srv, 5);
+    if (!$conn) break;
+    if ($mode === 'greet') { fwrite($conn, "500 Bad greeting\r\n"); fclose($conn); continue; }
+    fwrite($conn, "220 localhost\r\n");
+    $inData = false;
+    while (($line = fgets($conn, 1024)) !== false) {
+        $t = trim($line);
+        if ($inData) {
+            if ($t === '.') {
+                fwrite($conn, $mode === 'body' ? "500 Reject\r\n" : "250 Ok\r\n");
+                break;
+            }
+            continue;
+        }
+        if (stripos($t, 'EHLO') === 0) fwrite($conn, $mode === 'ehlo' ? "500 Bad EHLO\r\n" : "250 Ok\r\n");
+        elseif (stripos($t, 'STARTTLS') === 0) fwrite($conn, "500 No TLS\r\n");
+        elseif (stripos($t, 'AUTH LOGIN') === 0) {
+            if ($mode === 'auth') { fwrite($conn, "500 No Auth\r\n"); break; }
+            fwrite($conn, "334 U\r\n");
+            fgets($conn, 1024);
+            if ($mode === 'user') { fwrite($conn, "500 Bad user\r\n"); break; }
+            fwrite($conn, "334 P\r\n");
+            fgets($conn, 1024);
+            if ($mode === 'pass') { fwrite($conn, "535 Bad pass\r\n"); break; }
+            fwrite($conn, "235 Ok\r\n");
+        }
+        elseif (stripos($t, 'MAIL FROM') === 0) fwrite($conn, $mode === 'mail' ? "500 Bad mail\r\n" : "250 Ok\r\n");
+        elseif (stripos($t, 'RCPT TO') === 0) fwrite($conn, $mode === 'rcpt' ? "500 Bad rcpt\r\n" : "250 Ok\r\n");
+        elseif (stripos($t, 'DATA') === 0) {
+            if ($mode === 'data') { fwrite($conn, "500 Bad data\r\n"); break; }
+            $inData = true;
+            fwrite($conn, "354 Go\r\n");
+        }
+        elseif (stripos($t, 'QUIT') === 0) { fwrite($conn, "221 Bye\r\n"); break; }
+        else fwrite($conn, "250 Ok\r\n");
+    }
+    fclose($conn);
+}
+fclose($srv);
+PHP;
+        $tmpErrScript = tempnam(sys_get_temp_dir(), 'db_smtperr_');
+        file_put_contents($tmpErrScript, "<?php\n" . $errScript);
+        $proc2 = proc_open('/usr/bin/php8.4 ' . escapeshellarg($tmpErrScript), [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ], $pipes2);
+        $errPort = (int)explode(':', trim((string)fgets($pipes2[1], 128)))[1];
+        $_ENV['SMTP_PORT'] = (string)$errPort;
+        foreach ($errModes as $m) {
+            $_ENV['SMTP_ENCRYPTION'] = ($m === 'starttls') ? 'tls' : 'none';
+            $rErr = $mail->send('user@example.com', 'User', 'Subj', '<p>Hi</p>');
+            if ($rErr['success'] !== false) {
+                throw new \Exception("Expected SMTP failure in mode {$m}");
+            }
+        }
+        fclose($pipes2[0]);
+        fclose($pipes2[1]);
+        fclose($pipes2[2]);
+        proc_close($proc2);
+        @unlink($tmpErrScript);
+    } finally {
+        foreach ($savedEnv as $k => $v) {
+            if ($v === null) {
+                unset($_ENV[$k]);
+            } else {
+                $_ENV[$k] = $v;
+            }
+        }
+    }
+}, $passed, $failed);
+
+// TEST 15: WhatsAppService Webhook Dispatch, Failure Retry & Subscription Invoice Webhook
+runTest("WhatsAppService Webhook Dispatch, Failure Retry & Subscription Notification", function () use ($db, $service) {
+    // 1. Edge cases: empty enqueue, empty phone customer, unknown msg id, unknown invoice id, empty buyer_phone, partial format
+    $emptyEnq = $service->enqueueInvoices(1, []);
+    $badMsg = $service->processSingleMessage(9999999);
+    $badInv = $service->sendSingleInvoiceNow(1, 9999999);
+    $noPhoneSub = $service->sendSubscriptionInvoiceNotification(['buyer_phone' => ''], 'http://localhost/x.pdf');
+    if ($emptyEnq['enqueued_count'] !== 0 || $badMsg['success'] !== false || $badInv['success'] !== false || $noPhoneSub['status'] !== 'failed') {
+        throw new \Exception("WhatsAppService edge guard failed");
+    }
+
+    // Customer with invalid/empty phone during enqueueInvoices -> skippedCount++
+    $rt1 = $db->fetchOne("SELECT id FROM routes WHERE tenant_id = 1 LIMIT 1");
+    $db->execute("INSERT INTO customers (tenant_id, route_id, name, phone, milk_types, status) VALUES (1, ?, 'NoPhone WA', 'abc', 'cow', 'active')", [(int)$rt1['id']]);
+    $npCid = (int)$db->lastInsertId();
+    $db->execute("INSERT INTO invoices (tenant_id, customer_id, billing_month, billing_year, total_units, milk_subtotal, additional_charges_total, tax_amount, previous_balance, final_amount, payment_status) VALUES (1, ?, 1, 2024, 1, 60, 0, 0, 0, 60, 'unpaid')", [$npCid]);
+    $npInvId = (int)$db->lastInsertId();
+    $enqSkip = $service->enqueueInvoices(1, [$npInvId]);
+    $db->execute("DELETE FROM invoices WHERE id = ?", [$npInvId]);
+    $db->execute("DELETE FROM customers WHERE id = ?", [$npCid]);
+    if ($enqSkip['skipped_count'] < 1) {
+        throw new \Exception("Expected skipped_count >= 1 for non-digit phone");
+    }
+
+    $fmtPartial = $service->formatInvoiceMessage([
+        'id' => 1,
+        'billing_month' => 11,
+        'billing_year' => 2026,
+        'customer_name' => 'Test',
+        'total_units' => 10,
+        'final_amount' => 700,
+        'previous_balance' => 100,
+        'paid_amount' => 200,
+        'balance_due' => 500,
+        'payment_status' => 'partial',
+    ], ['business_name' => 'Dairy'], ['upi_id' => 'd@upi']);
+    if (!str_contains($fmtPartial, 'Partially Paid') || !str_contains($fmtPartial, 'Previous Outstanding')) {
+        throw new \Exception("formatInvoiceMessage partial/previous_balance failed");
+    }
+
+    // 2. Missing webhook URL failure path
+    $prevWh = $_ENV['WHATSAPP_WEBHOOK_URL'] ?? null;
+    $prevToken = $_ENV['WHATSAPP_CLOUD_API_TOKEN'] ?? null;
+    $prevPhoneId = $_ENV['WHATSAPP_PHONE_NUMBER_ID'] ?? null;
+    $inv = $db->fetchOne("SELECT id FROM invoices WHERE tenant_id = 1 LIMIT 1");
+    $invId = (int)$inv['id'];
+
+    $createdMsgIds = [];
+    try {
+        $_ENV['WHATSAPP_WEBHOOK_URL'] = '';
+        $_ENV['WHATSAPP_CLOUD_API_TOKEN'] = '';
+        $_ENV['WHATSAPP_PHONE_NUMBER_ID'] = '';
+
+        // Enqueue fresh message and test missing webhook URL failure + meta_cloud missing creds failure
+        $db->execute("DELETE FROM whatsapp_messages WHERE tenant_id = 1 AND invoice_id = ? AND status IN ('pending','processing')", [$invId]);
+        $enq = $service->enqueueInvoices(1, [$invId]);
+        $mid = (int)$enq['message_ids'][0];
+        $createdMsgIds[] = $mid;
+
+        $whFail = $service->processSingleMessage($mid, 'custom_webhook');
+        if ($whFail['success'] !== false) {
+            throw new \Exception("Expected webhook fail without URL");
+        }
+        $metaFail = $service->processSingleMessage($mid, 'meta_cloud');
+        if ($metaFail['success'] !== false) {
+            throw new \Exception("Expected meta_cloud fail without credentials");
+        }
+
+        $db->execute("UPDATE whatsapp_messages SET attempts = max_attempts - 1 WHERE id = ?", [$mid]);
+        $whFailMax = $service->processSingleMessage($mid, 'custom_webhook');
+        if ($whFailMax['status'] !== 'failed') {
+            throw new \Exception("Expected failed status at max_attempts");
+        }
+        $latestStatus = $service->getInvoiceMessageStatus(1, $invId);
+        if (!$latestStatus || $latestStatus['status'] !== 'failed') {
+            throw new \Exception("getInvoiceMessageStatus mismatch");
+        }
+
+        // processQueue with failing provider -> hits failedCount++ & details[]
+        $db->execute("UPDATE whatsapp_messages SET status = 'pending', attempts = 0 WHERE id = ?", [$mid]);
+        $db->execute("UPDATE tenant_settings SET whatsapp_provider = 'custom_webhook' WHERE tenant_id = 1");
+        $qFail = $service->processQueue(5, 1, false);
+        $db->execute("UPDATE tenant_settings SET whatsapp_provider = 'browser' WHERE tenant_id = 1");
+        if ($qFail['failed'] < 1) {
+            throw new \Exception("Expected processQueue failure count >= 1");
+        }
+
+        // sendSingleInvoiceNow on a 'failed' message -> resets attempts=0 and sends cleanly
+        $db->execute("UPDATE whatsapp_messages SET status = 'failed', attempts = max_attempts WHERE id = ?", [$mid]);
+        $resetSend = $service->sendSingleInvoiceNow(1, $invId, 'browser');
+        if (!$resetSend['success']) {
+            throw new \Exception("sendSingleInvoiceNow reset failed");
+        }
+
+        // sendViaWebhook curl connection error (unreachable localhost port)
+        $_ENV['WHATSAPP_WEBHOOK_URL'] = 'http://127.0.0.1:59998/hook';
+        $curlFail = $service->processSingleMessage($mid, 'custom_webhook');
+        if ($curlFail['success'] !== false) {
+            throw new \Exception("Expected curl failure on closed port");
+        }
+
+        // 3. Spin up tiny local HTTP webhook server returning 200 OK
+        $httpScript = <<<'PHP'
+$srv = stream_socket_server("tcp://127.0.0.1:0", $errno, $errstr);
+if (!$srv) exit(1);
+echo stream_socket_get_name($srv, false) . "\n";
+fflush(STDOUT);
+for ($i = 0; $i < 2; $i++) {
+    $conn = @stream_socket_accept($srv, 5);
+    if (!$conn) break;
+    $req = '';
+    while (($line = fgets($conn, 4096)) !== false) {
+        $req .= $line;
+        if (trim($line) === '') break;
+    }
+    $body = json_encode(['ok' => true]);
+    fwrite($conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " . strlen($body) . "\r\nConnection: close\r\n\r\n" . $body);
+    fclose($conn);
+}
+fclose($srv);
+PHP;
+        $tmpHttp = tempnam(sys_get_temp_dir(), 'db_http_');
+        file_put_contents($tmpHttp, "<?php\n" . $httpScript);
+        $proc = proc_open('/usr/bin/php8.4 ' . escapeshellarg($tmpHttp), [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ], $pipes);
+        $boundAddr = trim((string)fgets($pipes[1], 128));
+        $_ENV['WHATSAPP_WEBHOOK_URL'] = "http://{$boundAddr}/webhook";
+
+        $whOk = $service->sendSingleInvoiceNow(1, $invId, 'custom_webhook');
+        if (!$whOk['success']) {
+            throw new \Exception("Local webhook sendSingleInvoiceNow failed: " . json_encode($whOk));
+        }
+
+        $subNotif = $service->sendSubscriptionInvoiceNotification([
+            'id' => 1,
+            'buyer_phone' => '9876543210',
+            'buyer_business_name' => 'Krishna Dairy',
+            'invoice_number' => 'DB-INV-1',
+            'plan_name' => 'Starter',
+            'billing_cycle' => 'monthly',
+            'base_amount' => 200,
+            'gst_percentage' => 18,
+            'gst_amount' => 36,
+            'total_amount' => 236,
+            'period_start' => '2026-12-01',
+            'period_end' => '2027-01-01',
+            'customer_limit' => 100,
+        ], 'http://localhost/doodhbee/sub/1/pdf');
+        if (empty($subNotif['whatsapp_url'])) {
+            throw new \Exception("Subscription notification missing whatsapp_url: " . json_encode($subNotif));
+        }
+
+        // Also test SubscriptionInvoiceService::dispatchNotifications (renders PDF attachment when DOODHBEE_TEST_RUNNER is not set)
+        $subInvRow = $db->fetchOne("SELECT id FROM subscription_invoices WHERE tenant_id = 1 ORDER BY id DESC LIMIT 1");
+        if ($subInvRow) {
+            $subInvSvc = new \App\Services\SubscriptionInvoiceService($db);
+            $subInvSvc->dispatchNotifications((int)$subInvRow['id']);
+        }
+
+        fclose($pipes[0]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($proc);
+        @unlink($tmpHttp);
+    } finally {
+        if ($prevWh === null) unset($_ENV['WHATSAPP_WEBHOOK_URL']); else $_ENV['WHATSAPP_WEBHOOK_URL'] = $prevWh;
+        if ($prevToken === null) unset($_ENV['WHATSAPP_CLOUD_API_TOKEN']); else $_ENV['WHATSAPP_CLOUD_API_TOKEN'] = $prevToken;
+        if ($prevPhoneId === null) unset($_ENV['WHATSAPP_PHONE_NUMBER_ID']); else $_ENV['WHATSAPP_PHONE_NUMBER_ID'] = $prevPhoneId;
+        foreach ($createdMsgIds as $id) {
+            $db->execute("DELETE FROM whatsapp_messages WHERE id = ?", [$id]);
+        }
+        $db->execute("DELETE FROM whatsapp_messages WHERE tenant_id = 1 AND invoice_id = ? AND created_at >= DATE_SUB(NOW(), INTERVAL 1 MINUTE)", [$invId]);
+    }
+}, $passed, $failed);
+
 // Clean up test messages
 $db->execute("UPDATE tenant_settings SET whatsapp_provider = 'browser', whatsapp_api_token = NULL, whatsapp_phone_number_id = NULL WHERE tenant_id = 1");
 if (!empty($testInvoiceIds)) {

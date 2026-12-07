@@ -45,6 +45,10 @@ final class PdfExportService
     public static function streamPdf(string $html, string $filename, string $paper = 'A4', string $orientation = 'portrait'): void
     {
         $dompdf = self::buildDompdf($html, $paper, $orientation);
+        if (defined('DOODHBEE_TEST_RUNNER') && DOODHBEE_TEST_RUNNER) {
+            echo $dompdf->output();
+            throw new \App\Core\HttpResponseException(['pdf' => $filename, 'paper' => $paper], 200);
+        }
         $dompdf->stream($filename, ['Attachment' => false]);
         exit;
     }

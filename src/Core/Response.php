@@ -105,12 +105,17 @@ final class Response
             return;
         }
 
-        http_response_code($statusCode);
-        header('Content-Type: text/html; charset=utf-8');
-        foreach ($headers as $name => $value) {
-            header("{$name}: {$value}");
+        if (!headers_sent()) {
+            http_response_code($statusCode);
+            header('Content-Type: text/html; charset=utf-8');
+            foreach ($headers as $name => $value) {
+                header("{$name}: {$value}");
+            }
         }
         echo $content;
+        if (defined('DOODHBEE_TEST_RUNNER') && DOODHBEE_TEST_RUNNER) {
+            throw new HttpResponseException(['html' => $content], $statusCode);
+        }
         exit;
     }
 
@@ -125,8 +130,13 @@ final class Response
             return;
         }
 
-        http_response_code($statusCode);
+        if (!headers_sent()) {
+            http_response_code($statusCode);
+        }
         echo "<div class='p-4 text-rose-700 bg-rose-100 rounded-lg border border-rose-300 font-medium'>" . htmlspecialchars($message) . "</div>";
+        if (defined('DOODHBEE_TEST_RUNNER') && DOODHBEE_TEST_RUNNER) {
+            throw new HttpResponseException(['error' => $message], $statusCode);
+        }
         exit;
     }
 }

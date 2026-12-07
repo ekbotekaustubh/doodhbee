@@ -117,6 +117,9 @@ final class DeliveryController
                 'date' => $date,
                 'shift' => $shift,
             ]);
+            if (defined('DOODHBEE_TEST_RUNNER') && DOODHBEE_TEST_RUNNER) {
+                return;
+            }
             exit;
         }
 
@@ -185,6 +188,9 @@ final class DeliveryController
                 'date' => $date,
                 'shift' => $shift,
             ]);
+            if (defined('DOODHBEE_TEST_RUNNER') && DOODHBEE_TEST_RUNNER) {
+                return;
+            }
             exit;
         }
 
