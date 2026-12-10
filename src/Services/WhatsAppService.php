@@ -520,8 +520,8 @@ final class WhatsAppService
      */
     private function sendViaMetaCloud(array $message): array
     {
-        $token = $message['whatsapp_api_token'] ?? Env::get('WHATSAPP_CLOUD_API_TOKEN');
-        $phoneId = $message['whatsapp_phone_number_id'] ?? Env::get('WHATSAPP_PHONE_NUMBER_ID');
+        $token = !empty($message['whatsapp_api_token']) ? $message['whatsapp_api_token'] : Env::get('WHATSAPP_CLOUD_API_TOKEN');
+        $phoneId = !empty($message['whatsapp_phone_number_id']) ? $message['whatsapp_phone_number_id'] : Env::get('WHATSAPP_PHONE_NUMBER_ID');
 
         if (empty($token) || empty($phoneId)) {
             return [

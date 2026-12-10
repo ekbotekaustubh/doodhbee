@@ -288,29 +288,38 @@ runTest("Meta Cloud API Provider Credential Guard", function() use ($db, $servic
     $inv = $db->fetchOne("SELECT id FROM invoices WHERE tenant_id = 1 ORDER BY id ASC LIMIT 1");
     $invId = (int)$inv['id'];
 
-    // Clear tenant settings WhatsApp tokens to test validation
+    // Clear tenant settings & env WhatsApp tokens temporarily to test validation without hitting live Meta API
     $db->execute("UPDATE tenant_settings SET whatsapp_api_token = NULL, whatsapp_phone_number_id = NULL WHERE tenant_id = 1");
+    $prevTok = $_ENV['WHATSAPP_CLOUD_API_TOKEN'] ?? null;
+    $prevPid = $_ENV['WHATSAPP_PHONE_NUMBER_ID'] ?? null;
+    $_ENV['WHATSAPP_CLOUD_API_TOKEN'] = '';
+    $_ENV['WHATSAPP_PHONE_NUMBER_ID'] = '';
 
-    // Clean prior message
-    $db->execute("DELETE FROM whatsapp_messages WHERE tenant_id = 1 AND invoice_id = ?", [$invId]);
+    try {
+        // Clean prior message
+        $db->execute("DELETE FROM whatsapp_messages WHERE tenant_id = 1 AND invoice_id = ?", [$invId]);
 
-    // Attempt to force meta_cloud provider dispatch
-    $result = $service->sendSingleInvoiceNow(1, $invId, 'meta_cloud');
+        // Attempt to force meta_cloud provider dispatch
+        $result = $service->sendSingleInvoiceNow(1, $invId, 'meta_cloud');
 
-    if ($result['success'] !== false) {
-        throw new \Exception("Expected meta_cloud dispatch to fail with missing credentials, but succeeded");
-    }
-    if (!str_contains($result['error'] ?? '', 'Meta Cloud API credentials missing')) {
-        throw new \Exception("Unexpected error message: " . ($result['error'] ?? 'none'));
-    }
+        if ($result['success'] !== false) {
+            throw new \Exception("Expected meta_cloud dispatch to fail with missing credentials, but succeeded");
+        }
+        if (!str_contains($result['error'] ?? '', 'Meta Cloud API credentials missing')) {
+            throw new \Exception("Unexpected error message: " . ($result['error'] ?? 'none'));
+        }
 
-    // Verify database row logged error and status is pending (for retry) or failed
-    $status = $service->getInvoiceMessageStatus(1, $invId);
-    if (!in_array($status['status'], ['pending', 'failed'], true)) {
-        throw new \Exception("Expected message status 'pending' or 'failed', got: " . $status['status']);
-    }
-    if (!str_contains($status['error_message'] ?? '', 'credentials missing')) {
-        throw new \Exception("Error message not recorded in database: " . ($status['error_message'] ?? 'none'));
+        // Verify database row logged error and status is pending (for retry) or failed
+        $status = $service->getInvoiceMessageStatus(1, $invId);
+        if (!in_array($status['status'], ['pending', 'failed'], true)) {
+            throw new \Exception("Expected message status 'pending' or 'failed', got: " . $status['status']);
+        }
+        if (!str_contains($status['error_message'] ?? '', 'credentials missing')) {
+            throw new \Exception("Error message not recorded in database: " . ($status['error_message'] ?? 'none'));
+        }
+    } finally {
+        if ($prevTok === null) unset($_ENV['WHATSAPP_CLOUD_API_TOKEN']); else $_ENV['WHATSAPP_CLOUD_API_TOKEN'] = $prevTok;
+        if ($prevPid === null) unset($_ENV['WHATSAPP_PHONE_NUMBER_ID']); else $_ENV['WHATSAPP_PHONE_NUMBER_ID'] = $prevPid;
     }
 }, $passed, $failed);
 
