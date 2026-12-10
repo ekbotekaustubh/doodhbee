@@ -119,6 +119,32 @@ final class Response
         exit;
     }
 
+    public static function text(string $content, int $statusCode = 200, array $headers = []): void
+    {
+        self::$lastStatusCode = $statusCode;
+        if (self::$interceptMode) {
+            self::$interceptedData = [
+                'status' => $statusCode,
+                'body' => $content,
+                'headers' => $headers,
+            ];
+            throw new HttpResponseException($content, $statusCode);
+        }
+
+        if (!headers_sent()) {
+            http_response_code($statusCode);
+            header('Content-Type: text/plain; charset=utf-8');
+            foreach ($headers as $name => $value) {
+                header("{$name}: {$value}");
+            }
+        }
+        echo $content;
+        if (defined('DOODHBEE_TEST_RUNNER') && DOODHBEE_TEST_RUNNER) {
+            throw new HttpResponseException($content, $statusCode);
+        }
+        exit;
+    }
+
     public static function error(string $message, int $statusCode = 400): void
     {
         self::$lastStatusCode = $statusCode;

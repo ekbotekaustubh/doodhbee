@@ -174,8 +174,10 @@ return function (Router $router): void {
     $router->get('/api/subscription/invoices/{id}', [SubscriptionApiController::class, 'getInvoice'], ['api.tenant']);
     $router->post('/api/subscription/invoices/{id}/resend', [SubscriptionApiController::class, 'resendInvoice'], ['api.tenant']);
 
-    // 10b. Public Payment Webhooks (Signature-verified)
+    // 10b. Public Webhooks (Signature / Verify-Token verified)
     $router->post('/api/webhooks/razorpay', [WebhookApiController::class, 'razorpay']);
+    $router->get('/api/webhooks/whatsapp', [WebhookApiController::class, 'whatsappVerify']);
+    $router->post('/api/webhooks/whatsapp', [WebhookApiController::class, 'whatsappEvent']);
 
     // 11. Super Admin Platform Governance
     $router->get('/api/admin/stats', [AdminApiController::class, 'stats'], ['api.admin']);
