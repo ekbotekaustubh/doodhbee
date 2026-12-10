@@ -56,7 +56,12 @@ return function (Router $router): void {
         ], $statusCode);
     });
 
-    // 1. Auth & Demo Switching
+    // 1. Auth & Public Pages
+    $router->get('/privacy-policy', function () {
+        \App\Core\View::render('legal/privacy_policy', [
+            'title' => 'Privacy Policy - DoodhBee',
+        ], null);
+    });
     $router->get('/login', [AuthController::class, 'loginView']);
     $router->post('/login', [AuthController::class, 'login']);
     $router->get('/register', [AuthController::class, 'registerView']);

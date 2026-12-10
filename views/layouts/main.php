@@ -198,6 +198,8 @@
 
     <footer class="border-t border-slate-200 bg-white py-4 px-4 text-center text-xs text-slate-500">
         © <?= date('Y') ?> <strong class="text-slate-700">Shri Ram Open Source Technologies</strong>. All rights reserved.
+        <span class="mx-1.5 text-slate-300">•</span>
+        <a href="<?= url('/privacy-policy') ?>" class="text-blue-600 hover:underline font-semibold">Privacy Policy</a>
     </footer>
 
     <!-- Quick Demo Switcher Bar (Bottom Footer for easy review - Only in Demo/Dev Mode) -->

@@ -50,8 +50,15 @@
         </div>
         <?php endif; ?>
 
-        <footer class="mt-8 pt-4 border-t border-slate-800 text-center text-xs text-slate-400">
-            © <?= date('Y') ?> <strong class="text-slate-200">Shri Ram Open Source Technologies</strong>. All rights reserved.
+        <footer class="mt-8 pt-4 border-t border-slate-800 text-center text-xs text-slate-400 space-y-1.5">
+            <div>
+                © <?= date('Y') ?> <strong class="text-slate-200">Shri Ram Open Source Technologies</strong>. All rights reserved.
+            </div>
+            <div>
+                <a href="<?= url('/privacy-policy') ?>" class="text-blue-400 hover:underline font-semibold">Privacy Policy</a>
+                <span class="mx-1.5 text-slate-600">•</span>
+                <a href="mailto:hello@doodhbee.com" class="hover:text-slate-200 transition">hello@doodhbee.com</a>
+            </div>
         </footer>
     </div>
 </body>

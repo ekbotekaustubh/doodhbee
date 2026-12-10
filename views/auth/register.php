@@ -40,6 +40,11 @@
         <button type="submit" class="tap-target w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-black text-sm shadow-lg transition">
             Create Free Account
         </button>
+
+        <p class="text-[11px] text-slate-400 text-center">
+            By registering, you agree to our
+            <a href="<?= url('/privacy-policy') ?>" class="text-blue-400 hover:underline font-semibold">Privacy Policy</a>.
+        </p>
     </form>
 
     <div class="mt-6 pt-4 border-t border-slate-700/60 text-center text-xs text-slate-400">

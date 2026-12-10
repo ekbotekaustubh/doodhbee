@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../core/api/auth_service.dart';
+import '../core/utils/external_links.dart';
 import 'home_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -192,6 +193,20 @@ class _LoginScreenState extends State<LoginScreen> {
                         'Sign In',
                         style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
                       ),
+              ),
+              const SizedBox(height: 20),
+              Center(
+                child: TextButton(
+                  onPressed: () => openPrivacyPolicy(context),
+                  child: const Text(
+                    'Privacy Policy',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF0284C7),
+                    ),
+                  ),
+                ),
               ),
             ],
           ),

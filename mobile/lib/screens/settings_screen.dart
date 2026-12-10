@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../core/api/api_client.dart';
 import '../core/constants/api_constants.dart';
+import '../core/utils/external_links.dart';
 import '../core/utils/json_parsers.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -176,6 +177,13 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
     return Scaffold(
       appBar: AppBar(
         title: const Text('⚙️ Dairy & Tax Settings'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.privacy_tip_outlined),
+            tooltip: 'Privacy Policy',
+            onPressed: () => openPrivacyPolicy(context),
+          ),
+        ],
         bottom: TabBar(
           controller: _tabController,
           labelColor: const Color(0xFF0284C7),

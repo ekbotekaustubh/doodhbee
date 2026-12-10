@@ -4,6 +4,8 @@ class ApiConstants {
     return 'https://www.doodhbee.com/api';
   }
 
+  static const String privacyPolicyUrl = 'https://www.doodhbee.com/privacy-policy';
+
   // Endpoints
   static const String login = '/auth/login';
   static const String register = '/auth/register';
