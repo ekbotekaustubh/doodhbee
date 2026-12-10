@@ -38,6 +38,7 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
   double get _finalAmount => _toDouble(_summary?['final_amount'] ?? _invoice?['final_amount']);
   double get _paidAmount => _toDouble(_summary?['paid_amount'] ?? _invoice?['paid_amount']);
   double get _carriedCovered => _toDouble(_summary?['carried_covered'] ?? _invoice?['carried_covered']);
+  bool get _isMetaCloudEnabled => (_settings?['whatsapp_provider']?.toString() ?? 'browser') == 'meta_cloud';
   double get _balanceDue {
     if (_summary != null && (_summary!['balance_remaining'] != null || _summary!['balance_due'] != null)) {
       return _toDouble(_summary!['balance_remaining'] ?? _summary!['balance_due']);
@@ -583,15 +584,17 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
             // Action Buttons Bar
             Row(
               children: [
-                Expanded(
-                  child: ElevatedButton.icon(
-                    onPressed: _sendWhatsAppPdfDirect,
-                    icon: const Icon(Icons.send, size: 18),
-                    label: const Text('Send WhatsApp PDF'),
-                    style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF25D366)),
+                if (_isMetaCloudEnabled) ...[
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: _sendWhatsAppPdfDirect,
+                      icon: const Icon(Icons.send, size: 18),
+                      label: const Text('Send WhatsApp PDF'),
+                      style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF25D366)),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 10),
+                  const SizedBox(width: 10),
+                ],
                 Expanded(
                   child: ElevatedButton.icon(
                     onPressed: _showUpiQrDialog,

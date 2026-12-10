@@ -141,7 +141,7 @@ final class InvoiceApiController extends ApiBaseController
         unset($invoice['breakdown_json']);
 
         $settings = $this->db->fetchOne(
-            "SELECT tax_enabled, tax_label, tax_percentage, tax_number, upi_id, invoice_footer_note FROM tenant_settings WHERE tenant_id = ?",
+            "SELECT tax_enabled, tax_label, tax_percentage, tax_number, upi_id, invoice_footer_note, whatsapp_provider FROM tenant_settings WHERE tenant_id = ?",
             [$tenantId]
         );
 
@@ -239,6 +239,19 @@ final class InvoiceApiController extends ApiBaseController
         Auth::requireApiTenant();
         $tenantId = $this->tenantId();
         $id = (int)($params['id'] ?? 0);
+
+        $settings = $this->db->fetchOne(
+            "SELECT whatsapp_provider FROM tenant_settings WHERE tenant_id = ?",
+            [$tenantId]
+        );
+        if (($settings['whatsapp_provider'] ?? 'browser') !== 'meta_cloud') {
+            $this->jsonError(
+                'Direct WhatsApp PDF sending is only available when "Meta Cloud API (Graph API)" is selected in Settings.',
+                422,
+                'WHATSAPP_PROVIDER_NOT_META_CLOUD'
+            );
+        }
+
         $provider = $request->input('provider');
 
         $result = $this->whatsAppService->sendSingleInvoiceNow($tenantId, $id, $provider ? (string)$provider : null);

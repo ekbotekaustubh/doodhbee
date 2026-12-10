@@ -348,14 +348,25 @@ runTest("Single Invoice Send REST API (POST /api/invoices/{id}/send-whatsapp)", 
         'status' => 'active',
     ];
 
-    // Dispatch via API with default provider using Bearer token
-    $res = \App\Core\ApiClient::post("/api/invoices/{$invId}/send-whatsapp", ['provider' => 'browser'], $plainToken);
-
-    if (!$res['success']) {
-        throw new \Exception("API single send failed: " . json_encode($res));
+    // 1. Verify direct send-whatsapp is rejected when whatsapp_provider is not 'meta_cloud'
+    $blockedRes = \App\Core\ApiClient::post("/api/invoices/{$invId}/send-whatsapp", ['provider' => 'meta_cloud'], $plainToken);
+    if ($blockedRes['success']) {
+        throw new \Exception("Expected API single send to be rejected when whatsapp_provider is 'browser', but succeeded");
     }
-    if (empty($res['data']['message_id'])) {
-        throw new \Exception("API response missing message_id");
+
+    // 2. Enable meta_cloud in settings and verify API dispatch proceeds
+    $db->execute("UPDATE tenant_settings SET whatsapp_provider = 'meta_cloud' WHERE tenant_id = 1");
+    try {
+        $res = \App\Core\ApiClient::post("/api/invoices/{$invId}/send-whatsapp", ['provider' => 'browser'], $plainToken);
+
+        if (!$res['success']) {
+            throw new \Exception("API single send failed: " . json_encode($res));
+        }
+        if (empty($res['data']['message_id'])) {
+            throw new \Exception("API response missing message_id");
+        }
+    } finally {
+        $db->execute("UPDATE tenant_settings SET whatsapp_provider = 'browser' WHERE tenant_id = 1");
     }
 }, $passed, $failed);
 

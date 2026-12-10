@@ -213,15 +213,17 @@ foreach ($invoices as $inv) {
                                     💰 Pay
                                 </button>
                             <?php endif; ?>
-                            <!-- Direct 1-Click WhatsApp PDF Send (Cron/Meta Engine) -->
-                            <form method="POST" action="<?= url("/invoices/{$inv['id']}/whatsapp-send") ?>" class="inline" x-data="{ sending: false }" @submit="sending = true">
-                                <?= \App\Core\Auth::csrfField() ?>
-                                <input type="hidden" name="provider" value="meta_cloud">
-                                <button type="submit" :disabled="sending" class="tap-target px-2.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition flex items-center gap-1 shadow-sm disabled:opacity-50" title="Send Bill PDF directly as document via WhatsApp">
-                                    <span x-show="!sending">📄 WhatsApp</span>
-                                    <span x-show="sending">⏳...</span>
-                                </button>
-                            </form>
+                            <?php if (($whatsappProvider ?? 'browser') === 'meta_cloud'): ?>
+                                <!-- Direct 1-Click WhatsApp PDF Send (Cron/Meta Engine) -->
+                                <form method="POST" action="<?= url("/invoices/{$inv['id']}/whatsapp-send") ?>" class="inline" x-data="{ sending: false }" @submit="sending = true">
+                                    <?= \App\Core\Auth::csrfField() ?>
+                                    <input type="hidden" name="provider" value="meta_cloud">
+                                    <button type="submit" :disabled="sending" class="tap-target px-2.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition flex items-center gap-1 shadow-sm disabled:opacity-50" title="Send Bill PDF directly as document via WhatsApp">
+                                        <span x-show="!sending">📄 WhatsApp</span>
+                                        <span x-show="sending">⏳...</span>
+                                    </button>
+                                </form>
+                            <?php endif; ?>
 
                             <!-- Direct WhatsApp Web Fallback Link -->
                             <a href="<?= url("/invoices/{$inv['id']}/whatsapp") ?>" target="_blank" class="tap-target px-2 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold border border-emerald-300 transition flex items-center gap-1 shadow-sm" title="Open Click-to-Chat in WhatsApp Web">
@@ -264,18 +266,20 @@ foreach ($invoices as $inv) {
                 <span>📱 WhatsApp Web Runner</span>
             </button>
 
-            <!-- Mode 2: Automated Background Cron Queue -->
-            <form method="POST" action="<?= url('/invoices/whatsapp/bulk-queue') ?>" class="inline flex-1 sm:flex-initial">
-                <?= \App\Core\Auth::csrfField() ?>
-                <input type="hidden" name="year" value="<?= $year ?>">
-                <input type="hidden" name="month" value="<?= $month ?>">
-                <template x-for="id in selectedIds" :key="id">
-                    <input type="hidden" name="invoice_ids[]" :value="id">
-                </template>
-                <button type="submit" onclick="return confirm('Queue all selected invoices for background WhatsApp delivery via Cron?');" class="w-full px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-black shadow transition flex items-center justify-center gap-1.5 whitespace-nowrap">
-                    <span>⚡ Queue for Cron</span>
-                </button>
-            </form>
+            <?php if (($whatsappProvider ?? 'browser') === 'meta_cloud'): ?>
+                <!-- Mode 2: Automated Background Cron Queue -->
+                <form method="POST" action="<?= url('/invoices/whatsapp/bulk-queue') ?>" class="inline flex-1 sm:flex-initial">
+                    <?= \App\Core\Auth::csrfField() ?>
+                    <input type="hidden" name="year" value="<?= $year ?>">
+                    <input type="hidden" name="month" value="<?= $month ?>">
+                    <template x-for="id in selectedIds" :key="id">
+                        <input type="hidden" name="invoice_ids[]" :value="id">
+                    </template>
+                    <button type="submit" onclick="return confirm('Queue all selected invoices for background WhatsApp delivery via Cron?');" class="w-full px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-black shadow transition flex items-center justify-center gap-1.5 whitespace-nowrap">
+                        <span>⚡ Queue for Cron</span>
+                    </button>
+                </form>
+            <?php endif; ?>
 
             <button type="button" @click="selectedIds = []" class="px-3 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold transition">
                 ✕

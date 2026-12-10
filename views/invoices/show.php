@@ -28,15 +28,17 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
                 </button>
             </form>
 
-            <!-- Direct WhatsApp PDF Send (Cron / Meta Cloud API Engine) -->
-            <form method="POST" action="<?= url("/invoices/{$invoice['id']}/whatsapp-send") ?>" class="inline" x-data="{ sending: false }" @submit="sending = true">
-                <?= \App\Core\Auth::csrfField() ?>
-                <input type="hidden" name="provider" value="meta_cloud">
-                <button type="submit" :disabled="sending" class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-black shadow-sm flex items-center gap-1.5 transition" title="Send Bill PDF directly as WhatsApp document attachment using Meta Cloud API engine">
-                    <span x-show="!sending">📄 Send WhatsApp PDF</span>
-                    <span x-show="sending">⏳ Sending PDF...</span>
-                </button>
-            </form>
+            <?php if (($settings['whatsapp_provider'] ?? 'browser') === 'meta_cloud'): ?>
+                <!-- Direct WhatsApp PDF Send (Cron / Meta Cloud API Engine) -->
+                <form method="POST" action="<?= url("/invoices/{$invoice['id']}/whatsapp-send") ?>" class="inline" x-data="{ sending: false }" @submit="sending = true">
+                    <?= \App\Core\Auth::csrfField() ?>
+                    <input type="hidden" name="provider" value="meta_cloud">
+                    <button type="submit" :disabled="sending" class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-black shadow-sm flex items-center gap-1.5 transition" title="Send Bill PDF directly as WhatsApp document attachment using Meta Cloud API engine">
+                        <span x-show="!sending">📄 Send WhatsApp PDF</span>
+                        <span x-show="sending">⏳ Sending PDF...</span>
+                    </button>
+                </form>
+            <?php endif; ?>
 
             <!-- WhatsApp Web Click-to-Chat Fallback -->
             <a href="<?= url("/invoices/{$invoice['id']}/whatsapp") ?>" target="_blank" class="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-xl text-xs font-bold border border-emerald-300 flex items-center gap-1.5 transition" title="Open Click-to-Chat in WhatsApp Web / App">

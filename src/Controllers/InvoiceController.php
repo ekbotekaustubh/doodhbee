@@ -57,6 +57,11 @@ final class InvoiceController
         $queueRes = ApiClient::get('/api/invoices/whatsapp-queue');
         $queueStats = $queueRes['data'] ?? ['pending' => 0, 'processing' => 0, 'sent' => 0, 'failed' => 0, 'total' => 0];
 
+        // Fetch tenant settings via REST API to check configured WhatsApp provider
+        $settingsRes = ApiClient::get('/api/settings');
+        $settings = $settingsRes['data']['settings'] ?? [];
+        $whatsappProvider = $settings['whatsapp_provider'] ?? 'browser';
+
         View::render('invoices/index', [
             'invoices' => $invoices,
             'year' => $year,
@@ -68,6 +73,7 @@ final class InvoiceController
             'unpaidCount' => $unpaidCount,
             'activeCustomersCount' => $activeCustomersCount,
             'queueStats' => $queueStats,
+            'whatsappProvider' => $whatsappProvider,
             'success' => Auth::flash('success'),
             'error' => Auth::flash('error'),
         ], 'main');
