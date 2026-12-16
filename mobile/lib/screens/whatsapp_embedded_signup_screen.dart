@@ -23,6 +23,59 @@ class WhatsAppEmbeddedSignupScreen extends StatefulWidget {
     required this.bridgeUrl,
   });
 
+  static const List<String> _allowedDomains = [
+    'facebook.com',
+    'fbcdn.net',
+    'fbsbx.com',
+    'meta.com',
+    'whatsapp.com',
+    'accountkit.com',
+  ];
+
+  static bool _matchesDomain(String host, String domain) {
+    final h = host.toLowerCase();
+    final d = domain.toLowerCase();
+    return h == d || h.endsWith('.$d');
+  }
+
+  /// Allow only the app's hosted bridge origin and Meta/Facebook OAuth domains.
+  static bool isAllowedNavigationUri(Uri? uri, Uri bridgeUri) {
+    if (uri == null) return false;
+    final raw = uri.toString().toLowerCase();
+    if (raw == 'about:blank' || raw.startsWith('about:blank#')) {
+      return true;
+    }
+
+    final host = uri.host.toLowerCase();
+    if (host.isEmpty) return false;
+
+    final bridgeHost = bridgeUri.host.toLowerCase();
+    final isDevHttpBridge =
+        bridgeUri.scheme == 'http' && uri.scheme == 'http' && host == bridgeHost;
+    if (uri.scheme != 'https' && !isDevHttpBridge) {
+      return false;
+    }
+
+    if (host == bridgeHost) {
+      return true;
+    }
+
+    for (final domain in _allowedDomains) {
+      if (_matchesDomain(host, domain)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Verify that a JS bridge callback originates strictly from our hosted bridge page.
+  static bool isTrustedBridgeUrl(Uri? currentUrl, Uri bridgeUri) {
+    if (currentUrl == null) return false;
+    return currentUrl.scheme.toLowerCase() == bridgeUri.scheme.toLowerCase() &&
+        currentUrl.host.toLowerCase() == bridgeUri.host.toLowerCase() &&
+        currentUrl.path == bridgeUri.path;
+  }
+
   @override
   State<WhatsAppEmbeddedSignupScreen> createState() =>
       _WhatsAppEmbeddedSignupScreenState();
@@ -34,6 +87,7 @@ class _WhatsAppEmbeddedSignupScreenState
   bool _popupOpen = false;
   BuildContext? _popupDialogContext;
   bool _completed = false;
+  late final Uri _bridgeUri = Uri.parse(widget.bridgeUrl);
 
   final InAppWebViewSettings _webViewSettings = InAppWebViewSettings(
     javaScriptEnabled: true,
@@ -100,11 +154,28 @@ class _WhatsAppEmbeddedSignupScreenState
     }
   }
 
+  Future<NavigationActionPolicy> _onShouldOverrideUrlLoading(
+    InAppWebViewController controller,
+    NavigationAction navigationAction,
+  ) async {
+    final uri = navigationAction.request.url;
+    if (WhatsAppEmbeddedSignupScreen.isAllowedNavigationUri(uri, _bridgeUri)) {
+      return NavigationActionPolicy.ALLOW;
+    }
+    return NavigationActionPolicy.CANCEL;
+  }
+
   Future<bool> _handleCreateWindow(
     InAppWebViewController controller,
     CreateWindowAction createWindowAction,
   ) async {
     if (!mounted) return false;
+    final targetUri = createWindowAction.request.url;
+    if (targetUri != null &&
+        !WhatsAppEmbeddedSignupScreen.isAllowedNavigationUri(
+            targetUri, _bridgeUri)) {
+      return false;
+    }
 
     _popupOpen = true;
     showDialog<void>(
@@ -128,6 +199,7 @@ class _WhatsAppEmbeddedSignupScreenState
             body: InAppWebView(
               windowId: createWindowAction.windowId,
               initialSettings: _webViewSettings,
+              shouldOverrideUrlLoading: _onShouldOverrideUrlLoading,
               onCloseWindow: (_) {
                 _closePopupIfOpen();
               },
@@ -157,10 +229,16 @@ class _WhatsAppEmbeddedSignupScreenState
             child: InAppWebView(
               initialUrlRequest: URLRequest(url: WebUri(widget.bridgeUrl)),
               initialSettings: _webViewSettings,
+              shouldOverrideUrlLoading: _onShouldOverrideUrlLoading,
               onWebViewCreated: (controller) {
                 controller.addJavaScriptHandler(
                   handlerName: 'doodhbeeBridge',
-                  callback: (args) {
+                  callback: (args) async {
+                    final currentUrl = await controller.getUrl();
+                    if (!WhatsAppEmbeddedSignupScreen.isTrustedBridgeUrl(
+                        currentUrl, _bridgeUri)) {
+                      return null;
+                    }
                     if (args.isNotEmpty) {
                       _handleBridgePayload(args.first);
                     }

@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/api_constants.dart';
@@ -58,18 +59,30 @@ class ApiClient {
     _loadCustomBaseUrl();
   }
 
+  static bool isAllowedBaseUrl(String url, {bool isRelease = kReleaseMode}) {
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return false;
+    if (isRelease) {
+      return uri.scheme == 'https';
+    }
+    return uri.scheme == 'https' || uri.scheme == 'http';
+  }
+
   Future<void> _loadCustomBaseUrl() async {
+    if (kReleaseMode) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       final savedUrl = prefs.getString('custom_base_url');
-      if (savedUrl != null && savedUrl.isNotEmpty) {
+      if (savedUrl != null && savedUrl.isNotEmpty && isAllowedBaseUrl(savedUrl)) {
         setBaseUrl(savedUrl);
       }
     } catch (_) {}
   }
 
   void setBaseUrl(String url) {
-    _baseUrl = url.replaceAll(RegExp(r'/+$'), '');
+    final normalized = url.trim().replaceAll(RegExp(r'/+$'), '');
+    if (!isAllowedBaseUrl(normalized)) return;
+    _baseUrl = normalized;
     _dio.options.baseUrl = _baseUrl;
   }
 

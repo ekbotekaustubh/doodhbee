@@ -45,12 +45,5 @@
 		<string>whatsapp</string>
 		<string>tel</string>
 	</array>
-
-	<!-- Local Network Testing for Dev API -->
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSAllowsArbitraryLoads</key>
-		<true/>
-	</dict>
 </dict>
 </plist>

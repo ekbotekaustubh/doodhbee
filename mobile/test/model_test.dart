@@ -8,7 +8,9 @@ import 'package:doodhbee_mobile/models/additional_charge.dart';
 import 'package:doodhbee_mobile/models/ledger_entry.dart';
 import 'package:doodhbee_mobile/models/staff_member.dart';
 import 'package:doodhbee_mobile/models/whatsapp_settings.dart';
+import 'package:doodhbee_mobile/core/api/api_client.dart';
 import 'package:doodhbee_mobile/core/constants/api_constants.dart';
+import 'package:doodhbee_mobile/screens/whatsapp_embedded_signup_screen.dart';
 import 'package:doodhbee_mobile/core/theme/app_theme.dart';
 
 void main() {
@@ -424,6 +426,80 @@ void main() {
       expect(
         ApiConstants.whatsappEmbeddedSignupBridgeUrl('http://localhost/doodhbee/api/'),
         'http://localhost/doodhbee/whatsapp/embedded-signup-bridge',
+      );
+    });
+  });
+
+  group('Mobile Security Guard Tests', () {
+    test('Embedded Signup WebView navigation allowlist and bridge origin checks', () {
+      final bridgeUri =
+          Uri.parse('https://www.doodhbee.com/whatsapp/embedded-signup-bridge');
+
+      expect(
+        WhatsAppEmbeddedSignupScreen.isAllowedNavigationUri(bridgeUri, bridgeUri),
+        true,
+      );
+      expect(
+        WhatsAppEmbeddedSignupScreen.isAllowedNavigationUri(
+          Uri.parse('https://www.facebook.com/v21.0/dialog/oauth'),
+          bridgeUri,
+        ),
+        true,
+      );
+      expect(
+        WhatsAppEmbeddedSignupScreen.isAllowedNavigationUri(
+          Uri.parse('https://web.facebook.com/login'),
+          bridgeUri,
+        ),
+        true,
+      );
+      expect(
+        WhatsAppEmbeddedSignupScreen.isAllowedNavigationUri(
+          Uri.parse('https://evil.example.com/phish'),
+          bridgeUri,
+        ),
+        false,
+      );
+      expect(
+        WhatsAppEmbeddedSignupScreen.isAllowedNavigationUri(
+          Uri.parse('https://facebook.com.evil.com/login'),
+          bridgeUri,
+        ),
+        false,
+      );
+      expect(
+        WhatsAppEmbeddedSignupScreen.isAllowedNavigationUri(
+          Uri.parse('http://www.doodhbee.com/whatsapp/embedded-signup-bridge'),
+          bridgeUri,
+        ),
+        false,
+      );
+
+      expect(
+        WhatsAppEmbeddedSignupScreen.isTrustedBridgeUrl(bridgeUri, bridgeUri),
+        true,
+      );
+      expect(
+        WhatsAppEmbeddedSignupScreen.isTrustedBridgeUrl(
+          Uri.parse('https://www.facebook.com/dialog/oauth'),
+          bridgeUri,
+        ),
+        false,
+      );
+    });
+
+    test('ApiClient enforces HTTPS base URLs in release mode', () {
+      expect(
+        ApiClient.isAllowedBaseUrl('https://www.doodhbee.com/api', isRelease: true),
+        true,
+      );
+      expect(
+        ApiClient.isAllowedBaseUrl('http://10.0.2.2/doodhbee/api', isRelease: true),
+        false,
+      );
+      expect(
+        ApiClient.isAllowedBaseUrl('http://10.0.2.2/doodhbee/api', isRelease: false),
+        true,
       );
     });
   });

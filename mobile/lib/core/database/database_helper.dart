@@ -238,4 +238,14 @@ class DatabaseHelper {
     final res = await db.rawQuery("SELECT COUNT(*) as count FROM sync_outbox WHERE status = 'pending'");
     return Sqflite.firstIntValue(res) ?? 0;
   }
+
+  /// Clear all tenant-scoped offline data (deliveries, customers, sync_outbox) on logout or account switch.
+  Future<void> clearAllData() async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('deliveries');
+      await txn.delete('customers');
+      await txn.delete('sync_outbox');
+    });
+  }
 }

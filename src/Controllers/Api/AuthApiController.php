@@ -126,6 +126,22 @@ final class AuthApiController extends ApiBaseController
 
     public function register(Request $request): void
     {
+        $clientIp = (string)($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
+        $regThrottleKey = "api_register:{$clientIp}";
+        $regRateStatus = RateLimiter::check($regThrottleKey, 10, 3600);
+        if ($regRateStatus['limited']) {
+            if (!headers_sent()) {
+                header("Retry-After: {$regRateStatus['retry_after']}");
+            }
+            $this->jsonError(
+                "Too many registration attempts from this IP. Please try again in {$regRateStatus['retry_after']} seconds.",
+                429,
+                'TOO_MANY_REQUESTS',
+                ['retry_after' => $regRateStatus['retry_after']]
+            );
+        }
+        RateLimiter::hit($regThrottleKey, 3600);
+
         $businessName = trim((string)$request->input('business_name', ''));
         $ownerName = trim((string)$request->input('owner_name', ''));
         $phone = trim((string)$request->input('phone', ''));
@@ -147,6 +163,10 @@ final class AuthApiController extends ApiBaseController
 
         if (strlen($password) < 6) {
             $errors['password'] = 'Password must be at least 6 characters.';
+        }
+
+        if ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            $errors['email'] = 'Please enter a valid email address.';
         }
 
         if (!empty($errors)) {

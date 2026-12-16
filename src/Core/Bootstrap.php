@@ -47,17 +47,18 @@ final class Bootstrap
         }
 
         // 5. Secure Session Defaults
+        $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+            || (!empty($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HTTP_X_FORWARDED_PROTO']) === 'https')
+            || (isset($_SERVER['SERVER_PORT']) && (int)$_SERVER['SERVER_PORT'] === 443);
+        $forceSecureCookie = filter_var(Env::get('SESSION_SECURE_COOKIE', false), FILTER_VALIDATE_BOOLEAN);
+
         if (session_status() === PHP_SESSION_NONE) {
             ini_set('session.use_strict_mode', '1');
             ini_set('session.use_only_cookies', '1');
             ini_set('session.cookie_httponly', '1');
             ini_set('session.cookie_samesite', 'Lax');
 
-            $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-                || (!empty($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string)$_SERVER['HTTP_X_FORWARDED_PROTO']) === 'https')
-                || (isset($_SERVER['SERVER_PORT']) && (int)$_SERVER['SERVER_PORT'] === 443);
-
-            if ($isHttps) {
+            if ($isHttps || $forceSecureCookie) {
                 ini_set('session.cookie_secure', '1');
             }
         }
@@ -68,6 +69,11 @@ final class Bootstrap
             header('X-Frame-Options: SAMEORIGIN');
             header('X-XSS-Protection: 1; mode=block');
             header('Referrer-Policy: strict-origin-when-cross-origin');
+            header("Permissions-Policy: geolocation=(), microphone=(), camera=()");
+            header("Content-Security-Policy: frame-ancestors 'self'; object-src 'none'; base-uri 'self'");
+            if ($isHttps) {
+                header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
+            }
         }
 
         // 7. Global Exception Handler

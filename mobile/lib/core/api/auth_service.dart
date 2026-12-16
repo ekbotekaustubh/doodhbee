@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/api_constants.dart';
+import '../database/database_helper.dart';
 import 'api_client.dart';
 
 class AuthService {
@@ -21,11 +22,27 @@ class AuthService {
     if (res.success && res.data != null) {
       final token = res.data['token'];
       final user = res.data['user'] ?? res.data['tenant'];
+      final prefs = await SharedPreferences.getInstance();
+
+      // Clear cached offline SQLite data if switching to a different tenant/user
+      if (user is Map) {
+        final prevRaw = prefs.getString(_keyUser);
+        if (prevRaw != null && prevRaw.isNotEmpty) {
+          try {
+            final prev = jsonDecode(prevRaw);
+            if (prev is Map &&
+                (prev['id']?.toString() != user['id']?.toString() ||
+                    prev['user_id']?.toString() != user['user_id']?.toString())) {
+              await DatabaseHelper().clearAllData();
+            }
+          } catch (_) {}
+        }
+      }
+
       if (token != null) {
         await _storage.write(key: _keyToken, value: token);
       }
       if (user != null) {
-        final prefs = await SharedPreferences.getInstance();
         await prefs.setString(_keyUser, jsonEncode(user));
       }
     }
@@ -35,6 +52,9 @@ class AuthService {
   Future<void> logout() async {
     try {
       await _api.post(ApiConstants.logout);
+    } catch (_) {}
+    try {
+      await DatabaseHelper().clearAllData();
     } catch (_) {}
     await _storage.delete(key: _keyToken);
     final prefs = await SharedPreferences.getInstance();

@@ -101,7 +101,7 @@ final class InvoiceApiController extends ApiBaseController
         $id = (int)($params['id'] ?? 0);
 
         $invoice = $this->db->fetchOne(
-            "SELECT i.*, c.name as customer_name, c.phone as customer_phone, c.address as customer_address, r.name as route_name
+            "SELECT i.*, c.name as customer_name, c.phone as customer_phone, c.address as customer_address, c.route_id as customer_route_id, r.name as route_name
              FROM invoices i
              JOIN customers c ON c.id = i.customer_id
              LEFT JOIN routes r ON r.id = c.route_id
@@ -112,6 +112,9 @@ final class InvoiceApiController extends ApiBaseController
         if (!$invoice) {
             $this->jsonError('Invoice not found.', 404, 'NOT_FOUND');
         }
+
+        $this->assertRiderRouteAccess((int)($invoice['customer_route_id'] ?? 0));
+        unset($invoice['customer_route_id']);
 
         $payments = $this->db->fetchAll(
             "SELECT * FROM payments WHERE invoice_id = ? AND tenant_id = ? ORDER BY payment_date ASC",
@@ -226,6 +229,8 @@ final class InvoiceApiController extends ApiBaseController
         $tenantId = $this->tenantId();
         $id = (int)($params['id'] ?? 0);
 
+        $this->assertInvoiceRiderRoute($tenantId, $id);
+
         $payload = $this->whatsAppService->getInvoiceSharePayload($tenantId, $id);
         if (!$payload) {
             $this->jsonError('Invoice not found.', 404, 'NOT_FOUND');
@@ -239,6 +244,8 @@ final class InvoiceApiController extends ApiBaseController
         Auth::requireApiTenant();
         $tenantId = $this->tenantId();
         $id = (int)($params['id'] ?? 0);
+
+        $this->assertInvoiceRiderRoute($tenantId, $id);
 
         $settings = $this->db->fetchOne(
             "SELECT whatsapp_provider FROM tenant_settings WHERE tenant_id = ?",
@@ -344,5 +351,38 @@ final class InvoiceApiController extends ApiBaseController
             'settings' => $settings,
             'breakdown' => $breakdown,
         ]);
+    }
+
+    private function assertInvoiceRiderRoute(int $tenantId, int $invoiceId): void
+    {
+        if (!Auth::isDeliveryBoy()) {
+            return;
+        }
+        $row = $this->db->fetchOne(
+            "SELECT c.route_id
+             FROM invoices i
+             JOIN customers c ON c.id = i.customer_id
+             WHERE i.id = ? AND i.tenant_id = ?",
+            [$invoiceId, $tenantId]
+        );
+        if (!$row) {
+            $this->jsonError('Invoice not found.', 404, 'NOT_FOUND');
+        }
+        $this->assertRiderRouteAccess((int)($row['route_id'] ?? 0));
+    }
+
+    private function assertRiderRouteAccess(int $customerRouteId): void
+    {
+        if (!Auth::isDeliveryBoy()) {
+            return;
+        }
+        $assignedRouteId = Auth::assignedRouteId();
+        if ($assignedRouteId !== null && $customerRouteId !== $assignedRouteId) {
+            $this->jsonError(
+                'Forbidden: This invoice belongs to a different delivery route.',
+                403,
+                'FORBIDDEN_ROUTE'
+            );
+        }
     }
 }

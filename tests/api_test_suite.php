@@ -1400,6 +1400,8 @@ runApiTest("API Settings, Products, Routes & Staff Extended CRUD", function() us
 // TEST 24: Auth Registration/Me/Logout & Subscription Invoices
 // ==========================================
 runApiTest("API Auth (Register, Me, Logout) & Subscription Invoices", function() use ($db, &$tenantToken) {
+    $regThrottleKey = 'api_register:' . (string)($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
+    \App\Core\RateLimiter::reset($regThrottleKey);
     // Validation failure on register
     $badReg = callApi('POST', '/api/auth/register', ['business_name' => '', 'password' => '123']);
     if ($badReg['status'] !== 422) {
@@ -1982,6 +1984,94 @@ runApiTest("API Quota 403s, Suspended Auth, Rider Dashboard & Product In-Use", f
     };
     if (count($valBase->check()) !== 2) {
         throw new \Exception("ApiBaseController numeric/email validation failed");
+    }
+}, $passed, $failed);
+
+// ==========================================
+// TEST 29: Security Hardening - Register Rate Limit, Rider Route Invoice Isolation & Prod Docs Guard
+// ==========================================
+runApiTest("Security Hardening: Register Rate Limit, Rider Invoice Route Scope & Prod Docs Guard", function () use ($db, $tenantToken) {
+    $clientIp = (string)($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
+    $regThrottleKey = "api_register:{$clientIp}";
+    \App\Core\RateLimiter::reset($regThrottleKey);
+
+    try {
+        // 1. Invalid email validation on register
+        $badEmailRes = callApi('POST', '/api/auth/register', [
+            'business_name' => 'Bad Email Dairy',
+            'owner_name' => 'Owner',
+            'phone' => '9111177771',
+            'email' => 'not-an-email',
+            'password' => 'secret123',
+        ]);
+        if ($badEmailRes['status'] !== 422 || empty($badEmailRes['body']['details']['email'])) {
+            throw new \Exception("Expected 422 email validation error on register, got: " . json_encode($badEmailRes));
+        }
+
+        // 2. Register rate limit after 10 attempts -> 429
+        for ($i = 0; $i < 9; $i++) {
+            callApi('POST', '/api/auth/register', [
+                'business_name' => '',
+                'owner_name' => '',
+                'phone' => '',
+                'password' => '123',
+            ]);
+        }
+        $throttled = callApi('POST', '/api/auth/register', [
+            'business_name' => 'Spam Dairy',
+            'owner_name' => 'Spammer',
+            'phone' => '9111177779',
+            'password' => 'secret123',
+        ]);
+        if ($throttled['status'] !== 429 || ($throttled['body']['code'] ?? '') !== 'TOO_MANY_REQUESTS') {
+            throw new \Exception("Expected 429 TOO_MANY_REQUESTS on /api/auth/register, got: " . json_encode($throttled));
+        }
+    } finally {
+        \App\Core\RateLimiter::reset($regThrottleKey);
+    }
+
+    // 3. Rider route isolation on /api/invoices/{id} and /share
+    $riderLogin = callApi('POST', '/api/auth/login', [
+        'login' => '9876500001',
+        'password' => 'rider123',
+        'device_name' => 'SecTest',
+    ]);
+    $riderToken = $riderLogin['body']['data']['token'] ?? '';
+    $assignedRouteId = (int)($riderLogin['body']['data']['user']['assigned_route_id'] ?? 0);
+    if ($riderToken !== '' && $assignedRouteId > 0) {
+        $otherInv = $db->fetchOne(
+            "SELECT i.id FROM invoices i JOIN customers c ON c.id = i.customer_id
+             WHERE i.tenant_id = 1 AND c.route_id != ? LIMIT 1",
+            [$assignedRouteId]
+        );
+        if ($otherInv) {
+            $oId = (int)$otherInv['id'];
+            $showForbidden = callApi('GET', "/api/invoices/{$oId}", [], $riderToken);
+            $shareForbidden = callApi('GET', "/api/invoices/{$oId}/share", [], $riderToken);
+            if ($showForbidden['status'] !== 403 || ($showForbidden['body']['code'] ?? '') !== 'FORBIDDEN_ROUTE') {
+                throw new \Exception("Rider accessed invoice outside assigned route: " . json_encode($showForbidden));
+            }
+            if ($shareForbidden['status'] !== 403 || ($shareForbidden['body']['code'] ?? '') !== 'FORBIDDEN_ROUTE') {
+                throw new \Exception("Rider shared invoice outside assigned route: " . json_encode($shareForbidden));
+            }
+        }
+    }
+
+    // 4. /api/docs & /api/docs/openapi.json blocked in production without auth
+    $prevEnv = $_ENV['APP_ENV'] ?? null;
+    $prevDebug = $_ENV['APP_DEBUG'] ?? null;
+    $_ENV['APP_ENV'] = 'production';
+    $_ENV['APP_DEBUG'] = false;
+    try {
+        \App\Core\Auth::resetApiState();
+        $docsBlocked = callApi('GET', '/api/docs', []);
+        $specBlocked = callApi('GET', '/api/docs/openapi.json', []);
+        if ($docsBlocked['status'] !== 403 || $specBlocked['status'] !== 403) {
+            throw new \Exception("Expected 403 for unauthenticated /api/docs in production, got {$docsBlocked['status']} / {$specBlocked['status']}");
+        }
+    } finally {
+        if ($prevEnv === null) unset($_ENV['APP_ENV']); else $_ENV['APP_ENV'] = $prevEnv;
+        if ($prevDebug === null) unset($_ENV['APP_DEBUG']); else $_ENV['APP_DEBUG'] = $prevDebug;
     }
 }, $passed, $failed);
 
