@@ -1277,6 +1277,183 @@ runTest("Multi-Tenant Webhook Routing, Quality/Template Updates & Signature Chec
     }
 }, $passed, $failed);
 
+// TEST 21: Multi-Tenant Cron Queue Isolation & Zero Global .env Fallback
+runTest("Multi-Tenant Cron Queue Isolation & Zero Global .env Fallback", function () use ($db) {
+    $dispatches = [];
+    $mockHttp = function (string $method, string $url, array $headers = [], array|string|null $body = null) use (&$dispatches): array {
+        $auth = '';
+        foreach ($headers as $h) {
+            if (str_starts_with($h, 'Authorization: Bearer ')) {
+                $auth = substr($h, 22);
+            }
+        }
+        $dispatches[] = [
+            'url' => $url,
+            'token' => $auth,
+            'to' => $body['to'] ?? '',
+            'payload' => $body,
+        ];
+        return [
+            'status' => 200,
+            'body' => '',
+            'json' => ['messages' => [['id' => 'wamid.MT_' . count($dispatches)]]],
+            'error' => null,
+        ];
+    };
+
+    $svc = new WhatsAppService($db, $mockHttp);
+
+    // Ensure a second tenant exists (e.g. Radha Dairy tenant_id = 2) or create an isolated temp tenant
+    $t2 = $db->fetchOne("SELECT id FROM tenants WHERE id != 1 LIMIT 1");
+    $createdTempTenant = false;
+    if ($t2) {
+        $tenant2Id = (int)$t2['id'];
+    } else {
+        $db->execute(
+            "INSERT INTO tenants (business_name, owner_name, phone, password_hash, status) VALUES ('Temp Dairy 2', 'Owner 2', '9999900002', 'hash', 'active')"
+        );
+        $tenant2Id = (int)$db->lastInsertId();
+        $createdTempTenant = true;
+    }
+
+    // Ensure tenant 2 has a route, customer, and invoice
+    $rt2 = $db->fetchOne("SELECT id FROM routes WHERE tenant_id = ? LIMIT 1", [$tenant2Id]);
+    $createdRoute2 = false;
+    if (!$rt2) {
+        $db->execute("INSERT INTO routes (tenant_id, name, is_active) VALUES (?, 'Route T2', 1)", [$tenant2Id]);
+        $route2Id = (int)$db->lastInsertId();
+        $createdRoute2 = true;
+    } else {
+        $route2Id = (int)$rt2['id'];
+    }
+
+    $db->execute(
+        "INSERT INTO customers (tenant_id, route_id, name, phone, milk_types, status) VALUES (?, ?, 'Tenant2 Customer', '9811122233', 'cow', 'active')",
+        [$tenant2Id, $route2Id]
+    );
+    $cust2Id = (int)$db->lastInsertId();
+    $db->execute(
+        "INSERT INTO invoices (tenant_id, customer_id, billing_month, billing_year, total_units, milk_subtotal, additional_charges_total, tax_amount, previous_balance, final_amount, payment_status)
+         VALUES (?, ?, 12, 2026, 20, 1200, 0, 0, 0, 1200, 'unpaid')",
+        [$tenant2Id, $cust2Id]
+    );
+    $inv2Id = (int)$db->lastInsertId();
+
+    $inv1 = $db->fetchOne("SELECT id FROM invoices WHERE tenant_id = 1 ORDER BY id ASC LIMIT 1");
+    $inv1Id = (int)$inv1['id'];
+
+    $t1Tok = 'EAAG_TENANT_ONE_SECRET_TOKEN';
+    $t2Tok = 'EAAG_TENANT_TWO_SECRET_TOKEN';
+    $t1PhoneId = '100000000000001';
+    $t2PhoneId = '200000000000002';
+
+    $prevT2Settings = $db->fetchOne("SELECT * FROM tenant_settings WHERE tenant_id = ?", [$tenant2Id]);
+    $prevEnvTok = $_ENV['WHATSAPP_CLOUD_API_TOKEN'] ?? null;
+    $prevEnvPid = $_ENV['WHATSAPP_PHONE_NUMBER_ID'] ?? null;
+    // Populate global .env credentials to prove tenant cron NEVER leaks/falls back to global credentials
+    $_ENV['WHATSAPP_CLOUD_API_TOKEN'] = 'EAAG_GLOBAL_PLATFORM_SHOULD_NOT_BE_USED';
+    $_ENV['WHATSAPP_PHONE_NUMBER_ID'] = '999999999999999';
+
+    try {
+        $db->execute(
+            "UPDATE tenant_settings SET whatsapp_provider = 'meta_cloud', whatsapp_api_token = ?, whatsapp_token_encrypted = 1,
+             whatsapp_phone_number_id = ?, whatsapp_connection_status = 'connected', whatsapp_template_name = NULL WHERE tenant_id = 1",
+            [\App\Services\MetaEmbeddedSignupService::encryptToken($t1Tok), $t1PhoneId]
+        );
+        if (!$prevT2Settings) {
+            $db->execute(
+                "INSERT INTO tenant_settings (tenant_id, whatsapp_provider, whatsapp_api_token, whatsapp_token_encrypted, whatsapp_phone_number_id, whatsapp_connection_status)
+                 VALUES (?, 'meta_cloud', ?, 1, ?, 'connected')",
+                [$tenant2Id, \App\Services\MetaEmbeddedSignupService::encryptToken($t2Tok), $t2PhoneId]
+            );
+        } else {
+            $db->execute(
+                "UPDATE tenant_settings SET whatsapp_provider = 'meta_cloud', whatsapp_api_token = ?, whatsapp_token_encrypted = 1,
+                 whatsapp_phone_number_id = ?, whatsapp_connection_status = 'connected', whatsapp_template_name = NULL WHERE tenant_id = ?",
+                [\App\Services\MetaEmbeddedSignupService::encryptToken($t2Tok), $t2PhoneId, $tenant2Id]
+            );
+        }
+
+        $db->execute("DELETE FROM whatsapp_messages WHERE invoice_id IN (?, ?)", [$inv1Id, $inv2Id]);
+        $enq1 = $svc->enqueueInvoices(1, [$inv1Id]);
+        $enq2 = $svc->enqueueInvoices($tenant2Id, [$inv2Id]);
+        if ($enq1['enqueued_count'] !== 1 || $enq2['enqueued_count'] !== 1) {
+            throw new \Exception("Failed to enqueue messages for both tenants");
+        }
+
+        // 1. Run global cron (tenantId = null) across BOTH tenants
+        $qRes = $svc->processQueue(50, null, false);
+        if ($qRes['sent'] < 2 || count($dispatches) < 2) {
+            throw new \Exception("Expected >= 2 multi-tenant dispatches, got: " . json_encode($qRes));
+        }
+
+        $t1Dispatch = null;
+        $t2Dispatch = null;
+        foreach ($dispatches as $d) {
+            if (str_contains($d['url'], "/{$t1PhoneId}/messages")) {
+                $t1Dispatch = $d;
+            }
+            if (str_contains($d['url'], "/{$t2PhoneId}/messages")) {
+                $t2Dispatch = $d;
+            }
+            if (str_contains($d['url'], '/999999999999999/') || $d['token'] === 'EAAG_GLOBAL_PLATFORM_SHOULD_NOT_BE_USED') {
+                throw new \Exception("Global .env credentials leaked into tenant dispatch!");
+            }
+        }
+
+        if (!$t1Dispatch || $t1Dispatch['token'] !== $t1Tok) {
+            throw new \Exception("Tenant 1 dispatch used wrong phoneId or token: " . json_encode($t1Dispatch));
+        }
+        if (!$t2Dispatch || $t2Dispatch['token'] !== $t2Tok || $t2Dispatch['to'] !== '919811122233') {
+            throw new \Exception("Tenant 2 dispatch used wrong phoneId/token/recipient: " . json_encode($t2Dispatch));
+        }
+        if ($t1Dispatch['to'] === $t2Dispatch['to'] && $t1Dispatch['to'] !== '') {
+            throw new \Exception("Tenant 1 and Tenant 2 dispatches targeted the same phone unexpectedly");
+        }
+
+        // 2. Verify missing tenant credentials do NOT fall back to global .env even when .env is populated
+        $db->execute(
+            "UPDATE tenant_settings SET whatsapp_api_token = NULL, whatsapp_token_encrypted = 0, whatsapp_phone_number_id = NULL WHERE tenant_id = ?",
+            [$tenant2Id]
+        );
+        $db->execute("DELETE FROM whatsapp_messages WHERE tenant_id = ? AND invoice_id = ?", [$tenant2Id, $inv2Id]);
+        $enq2Missing = $svc->enqueueInvoices($tenant2Id, [$inv2Id]);
+        $failRes = $svc->processSingleMessage((int)$enq2Missing['message_ids'][0], 'meta_cloud');
+        if ($failRes['success'] !== false || !str_contains($failRes['error'] ?? '', 'credentials missing')) {
+            throw new \Exception("Expected tenant with missing creds to fail instead of falling back to global .env: " . json_encode($failRes));
+        }
+    } finally {
+        if ($prevEnvTok === null) unset($_ENV['WHATSAPP_CLOUD_API_TOKEN']); else $_ENV['WHATSAPP_CLOUD_API_TOKEN'] = $prevEnvTok;
+        if ($prevEnvPid === null) unset($_ENV['WHATSAPP_PHONE_NUMBER_ID']); else $_ENV['WHATSAPP_PHONE_NUMBER_ID'] = $prevEnvPid;
+        $db->execute("DELETE FROM whatsapp_messages WHERE invoice_id IN (?, ?)", [$inv1Id, $inv2Id]);
+        $db->execute("DELETE FROM invoices WHERE id = ?", [$inv2Id]);
+        $db->execute("DELETE FROM customers WHERE id = ?", [$cust2Id]);
+        if ($createdRoute2) {
+            $db->execute("DELETE FROM routes WHERE id = ?", [$route2Id]);
+        }
+        if (!$prevT2Settings) {
+            $db->execute("DELETE FROM tenant_settings WHERE tenant_id = ?", [$tenant2Id]);
+        } else {
+            $db->execute(
+                "UPDATE tenant_settings SET whatsapp_provider = ?, whatsapp_api_token = ?, whatsapp_token_encrypted = ?,
+                 whatsapp_phone_number_id = ?, whatsapp_connection_status = ?, whatsapp_template_name = ? WHERE tenant_id = ?",
+                [
+                    $prevT2Settings['whatsapp_provider'] ?? 'browser',
+                    $prevT2Settings['whatsapp_api_token'] ?? null,
+                    (int)($prevT2Settings['whatsapp_token_encrypted'] ?? 0),
+                    $prevT2Settings['whatsapp_phone_number_id'] ?? null,
+                    $prevT2Settings['whatsapp_connection_status'] ?? 'disconnected',
+                    $prevT2Settings['whatsapp_template_name'] ?? null,
+                    $tenant2Id,
+                ]
+            );
+        }
+        if ($createdTempTenant) {
+            $db->execute("DELETE FROM tenants WHERE id = ?", [$tenant2Id]);
+        }
+    }
+}, $passed, $failed);
+
 // Clean up test messages
 $db->execute(
     "UPDATE tenant_settings SET whatsapp_provider = 'browser', whatsapp_api_token = NULL, whatsapp_token_encrypted = 0,

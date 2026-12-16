@@ -5,7 +5,14 @@ declare(strict_types=1);
 require_once __DIR__ . '/../vendor/autoload.php';
 
 use App\Core\Database;
+use App\Core\Env;
 use App\Services\WhatsAppService;
+
+Env::load();
+$tz = trim((string)Env::get('APP_TIMEZONE', 'Asia/Kolkata'));
+if ($tz === '' || !@date_default_timezone_set($tz)) {
+    date_default_timezone_set('Asia/Kolkata');
+}
 
 // Prevent overlapping cron jobs using a lockfile
 $lockDir = dirname(__DIR__) . '/storage/logs';
@@ -49,8 +56,9 @@ try {
     if (!empty($result['details'])) {
         foreach ($result['details'] as $item) {
             $status = $item['status'] ?? $item['action'] ?? 'unknown';
+            $mode = !empty($item['mode']) ? " ({$item['mode']})" : "";
             $err = !empty($item['error']) ? " (Error: {$item['error']})" : "";
-            echo "   • Message #{$item['id']}: [{$status}]{$err}\n";
+            echo "   • Message #{$item['id']}: [{$status}]{$mode}{$err}\n";
         }
     }
 } catch (\Throwable $e) {

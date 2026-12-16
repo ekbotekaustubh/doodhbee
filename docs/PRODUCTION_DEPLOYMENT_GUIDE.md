@@ -223,17 +223,20 @@ curl -i https://app.doodhbee.com/health
 
 ---
 
-### Step 9: Automated Cron Jobs (Backups & Operations)
-Add automated daily database backups to cron:
+### Step 9: Automated Cron Jobs (Backups & WhatsApp Queue)
+Add automated daily database backups and the WhatsApp invoice queue worker to cron:
 
 ```bash
 sudo crontab -e
 ```
 
-Add the following daily job at 02:00 AM:
+Add the following jobs:
 
 ```cron
-# Daily database backup and 14-day retention rotation
+# Process queued WhatsApp invoice bills every minute (handles encrypted WABA tokens & utility templates)
+* * * * * /usr/bin/php /var/www/doodhbee/scripts/process_whatsapp_queue.php --limit=50 >> /var/www/doodhbee/storage/logs/whatsapp_queue.log 2>&1
+
+# Daily database backup and 14-day retention rotation at 02:00 AM
 0 2 * * * /usr/bin/php /var/www/doodhbee/scripts/backup.php >> /var/www/doodhbee/storage/logs/backup.log 2>&1
 ```
 

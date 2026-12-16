@@ -222,7 +222,7 @@ final class WhatsAppService
         $invoices = $this->db->fetchAll(
             "SELECT i.*, c.name as customer_name, c.phone as customer_phone
              FROM invoices i
-             JOIN customers c ON c.id = i.customer_id
+             JOIN customers c ON c.id = i.customer_id AND c.tenant_id = i.tenant_id
              WHERE i.tenant_id = ? AND i.id IN ({$placeholders})",
             $params
         );
@@ -292,13 +292,14 @@ final class WhatsAppService
         $msg = $this->db->fetchOne(
             "SELECT wm.*,
                     ts.whatsapp_provider, ts.whatsapp_api_token, ts.whatsapp_token_encrypted,
-                    ts.whatsapp_phone_number_id, ts.whatsapp_template_name, ts.whatsapp_template_lang,
+                    ts.whatsapp_phone_number_id, ts.whatsapp_connection_status,
+                    ts.whatsapp_template_name, ts.whatsapp_template_lang,
                     ts.whatsapp_template_status, ts.whatsapp_template_header_type, ts.upi_id,
                     i.billing_month, i.billing_year, i.final_amount, i.total_units,
-                    t.business_name
+                    t.business_name, t.status as tenant_status
              FROM whatsapp_messages wm
              LEFT JOIN tenant_settings ts ON ts.tenant_id = wm.tenant_id
-             LEFT JOIN invoices i ON i.id = wm.invoice_id
+             LEFT JOIN invoices i ON i.id = wm.invoice_id AND i.tenant_id = wm.tenant_id
              LEFT JOIN tenants t ON t.id = wm.tenant_id
              WHERE wm.id = ?",
             [$messageId]
@@ -306,6 +307,14 @@ final class WhatsAppService
 
         if (!$msg) {
             return ['success' => false, 'error' => 'WhatsApp message record not found.'];
+        }
+
+        if (($msg['tenant_status'] ?? 'active') === 'suspended') {
+            $this->db->execute(
+                "UPDATE whatsapp_messages SET status = 'failed', error_message = ? WHERE id = ?",
+                ['Tenant account is suspended.', $messageId]
+            );
+            return ['success' => false, 'status' => 'failed', 'error' => 'Tenant account is suspended.'];
         }
 
         $provider = $overrideProvider ?: ($msg['whatsapp_provider'] ?: ($msg['provider'] ?: 'browser'));
@@ -435,6 +444,21 @@ final class WhatsAppService
      */
     public function processQueue(int $limit = 50, ?int $tenantId = null, bool $dryRun = false): array
     {
+        if (!$dryRun) {
+            // Recover any rows left stuck in 'processing' if a previous worker crashed
+            $staleSql = "UPDATE whatsapp_messages
+                         SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'pending' END,
+                             error_message = COALESCE(error_message, 'Previous worker timed out while processing.')
+                         WHERE status = 'processing'
+                           AND updated_at < DATE_SUB(NOW(), INTERVAL 15 MINUTE)";
+            $staleParams = [];
+            if ($tenantId !== null) {
+                $staleSql .= " AND tenant_id = ?";
+                $staleParams[] = $tenantId;
+            }
+            $this->db->execute($staleSql, $staleParams);
+        }
+
         $where = "wm.status = 'pending' AND wm.attempts < wm.max_attempts";
         $params = [];
 
@@ -446,7 +470,8 @@ final class WhatsAppService
         $limit = max(1, min(500, $limit));
 
         $messages = $this->db->fetchAll(
-            "SELECT wm.*, ts.whatsapp_provider, ts.whatsapp_api_token, ts.whatsapp_phone_number_id
+            "SELECT wm.*, ts.whatsapp_provider, ts.whatsapp_api_token, ts.whatsapp_phone_number_id,
+                    ts.whatsapp_connection_status, ts.whatsapp_template_name, ts.whatsapp_template_status
              FROM whatsapp_messages wm
              LEFT JOIN tenant_settings ts ON ts.tenant_id = wm.tenant_id
              WHERE {$where}
@@ -464,10 +489,17 @@ final class WhatsAppService
             $provider = $msg['whatsapp_provider'] ?: $msg['provider'] ?: 'browser';
 
             if ($dryRun) {
+                $tplName = trim((string)($msg['whatsapp_template_name'] ?? ''));
+                $tplStatus = strtoupper(trim((string)($msg['whatsapp_template_status'] ?? '')));
+                $usesTemplate = ($provider === 'meta_cloud' && $tplName !== '' && !in_array($tplStatus, ['PENDING', 'REJECTED', 'PAUSED', 'DISABLED'], true));
                 $details[] = [
                     'id' => $msgId,
                     'phone' => $msg['recipient_phone'],
                     'provider' => $provider,
+                    'mode' => $provider === 'meta_cloud'
+                        ? ($usesTemplate ? "template:{$tplName}" : 'document')
+                        : $provider,
+                    'connection_status' => $msg['whatsapp_connection_status'] ?? 'disconnected',
                     'action' => 'dry_run_simulated',
                 ];
                 continue;
@@ -650,8 +682,17 @@ final class WhatsAppService
      */
     private function sendViaMetaCloud(array $message): array
     {
+        if (($message['whatsapp_connection_status'] ?? '') === 'error') {
+            return [
+                'success' => false,
+                'error' => 'WhatsApp Business Account is restricted or disabled on Meta. Please check Settings -> WhatsApp.',
+            ];
+        }
+
+        // Strict multi-tenant isolation: never fall back to global .env credentials for tenant customer messages
         $rawToken = trim((string)($message['whatsapp_api_token'] ?? ''));
         $isEncrypted = (int)($message['whatsapp_token_encrypted'] ?? 0);
+        $token = '';
         if ($rawToken !== '') {
             try {
                 $token = MetaEmbeddedSignupService::decryptToken($rawToken, $isEncrypted);
@@ -661,11 +702,9 @@ final class WhatsAppService
                     'error' => 'Unable to decrypt Meta Cloud API token. Please reconnect WhatsApp Business Account in Settings.',
                 ];
             }
-        } else {
-            $token = trim((string)Env::get('WHATSAPP_CLOUD_API_TOKEN', ''));
         }
 
-        $phoneId = !empty($message['whatsapp_phone_number_id']) ? (string)$message['whatsapp_phone_number_id'] : (string)Env::get('WHATSAPP_PHONE_NUMBER_ID', '');
+        $phoneId = trim((string)($message['whatsapp_phone_number_id'] ?? ''));
 
         if ($token === '' || $phoneId === '') {
             return [

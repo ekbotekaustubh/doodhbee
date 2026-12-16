@@ -253,6 +253,18 @@ final class MetaEmbeddedSignupService
         );
 
         // 6. Encrypt token & persist in tenant_settings
+        // Clear any stale assignment of this phone_number_id on another tenant so webhooks route strictly to the current owner
+        $this->db->execute(
+            "UPDATE tenant_settings
+             SET whatsapp_provider = 'browser',
+                 whatsapp_api_token = NULL,
+                 whatsapp_token_encrypted = 0,
+                 whatsapp_phone_number_id = NULL,
+                 whatsapp_connection_status = 'disconnected'
+             WHERE tenant_id != ? AND whatsapp_phone_number_id = ?",
+            [$tenantId, $phoneNumberId]
+        );
+
         $encryptedToken = self::encryptToken($accessToken);
         $this->ensureTenantSettingsRow($tenantId);
 

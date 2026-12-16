@@ -202,7 +202,10 @@ final class WebhookApiController extends ApiBaseController
     {
         if ($phoneNumberId !== '') {
             $id = $this->db->fetchValue(
-                "SELECT tenant_id FROM tenant_settings WHERE whatsapp_phone_number_id = ? LIMIT 1",
+                "SELECT tenant_id FROM tenant_settings
+                 WHERE whatsapp_phone_number_id = ?
+                 ORDER BY (whatsapp_connection_status = 'connected') DESC, whatsapp_connected_at DESC
+                 LIMIT 1",
                 [$phoneNumberId]
             );
             if ($id) {
@@ -212,7 +215,10 @@ final class WebhookApiController extends ApiBaseController
 
         if ($wabaId !== '') {
             $id = $this->db->fetchValue(
-                "SELECT tenant_id FROM tenant_settings WHERE whatsapp_waba_id = ? LIMIT 1",
+                "SELECT tenant_id FROM tenant_settings
+                 WHERE whatsapp_waba_id = ?
+                 ORDER BY (whatsapp_connection_status = 'connected') DESC, whatsapp_connected_at DESC
+                 LIMIT 1",
                 [$wabaId]
             );
             if ($id) {
