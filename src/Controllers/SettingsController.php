@@ -322,6 +322,19 @@ final class SettingsController
         Response::redirect(url('/settings#whatsapp-section'));
     }
 
+    /**
+     * Public mobile WebView bridge page for Meta WhatsApp Embedded Signup.
+     * Contains only non-secret public App ID / Config ID and posts the OAuth result back to Flutter via JS channel.
+     */
+    public function embeddedSignupBridge(Request $request): void
+    {
+        $metaConfig = (new MetaEmbeddedSignupService())->getPublicConfig();
+        View::render('settings/embedded_signup_bridge', [
+            'title' => 'Connect WhatsApp Business - DoodhBee',
+            'metaConfig' => $metaConfig,
+        ], null);
+    }
+
     public function addCharge(Request $request): void
     {
         Auth::requireTenantAdmin();

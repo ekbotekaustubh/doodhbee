@@ -62,6 +62,7 @@ return function (Router $router): void {
             'title' => 'Privacy Policy - DoodhBee',
         ], null);
     });
+    $router->get('/whatsapp/embedded-signup-bridge', [SettingsController::class, 'embeddedSignupBridge']);
     $router->get('/login', [AuthController::class, 'loginView']);
     $router->post('/login', [AuthController::class, 'login']);
     $router->get('/register', [AuthController::class, 'registerView']);

@@ -1,0 +1,4 @@
+storePassword=change-this-store-password
+keyPassword=change-this-key-password
+keyAlias=upload
+storeFile=upload-keystore.jks

@@ -38,6 +38,24 @@ class ApiConstants {
 
   static const String payments = '/payments';
   static const String settings = '/settings';
+  static const String settingsWhatsApp = '/settings/whatsapp';
+  static const String settingsWhatsAppMetaConfig = '/settings/whatsapp/meta-config';
+  static const String settingsWhatsAppMetaConnect = '/settings/whatsapp/meta-connect';
+  static const String settingsWhatsAppMetaSync = '/settings/whatsapp/meta-sync';
+  static const String settingsWhatsAppMetaTemplate = '/settings/whatsapp/meta-template';
+  static const String settingsWhatsAppMetaDisconnect = '/settings/whatsapp/meta-disconnect';
+  static const String settingsWhatsAppTest = '/settings/whatsapp/test';
   static const String subscription = '/subscription';
   static const String staff = '/staff';
+
+  static String whatsappEmbeddedSignupBridgeUrl(String apiBaseUrl) {
+    var root = apiBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (root.endsWith('/api')) {
+      root = root.substring(0, root.length - 4);
+    } else if (root.endsWith('index.php?r=/api')) {
+      root = root.substring(0, root.length - 4);
+      return '$root/whatsapp/embedded-signup-bridge';
+    }
+    return '$root/whatsapp/embedded-signup-bridge';
+  }
 }

@@ -7,6 +7,7 @@ import 'package:doodhbee_mobile/models/product.dart';
 import 'package:doodhbee_mobile/models/additional_charge.dart';
 import 'package:doodhbee_mobile/models/ledger_entry.dart';
 import 'package:doodhbee_mobile/models/staff_member.dart';
+import 'package:doodhbee_mobile/models/whatsapp_settings.dart';
 import 'package:doodhbee_mobile/core/constants/api_constants.dart';
 import 'package:doodhbee_mobile/core/theme/app_theme.dart';
 
@@ -368,6 +369,62 @@ void main() {
       expect(invoice.isPartial, true);
       expect(invoice.previousBalance, 200.0);
       expect(invoice.balanceDue, 1797.5);
+    });
+  });
+
+  group('WhatsApp Embedded Signup Model & Endpoint Tests', () {
+    test('Parses WhatsAppSettings and MetaEmbeddedSignupConfig safely', () {
+      final wa = WhatsAppSettings.fromJson({
+        'whatsapp_provider': 'meta_cloud',
+        'whatsapp_phone_number_id': '998877665544332',
+        'whatsapp_has_token': true,
+        'whatsapp_token_preview': 'EAAG••••••••4321',
+        'whatsapp_waba_id': '554433221100998',
+        'whatsapp_display_phone': '+91 98765 43210',
+        'whatsapp_verified_name': 'Krishna Dairy',
+        'whatsapp_quality_rating': 'green',
+        'whatsapp_connection_type': 'embedded_signup',
+        'whatsapp_connection_status': 'connected',
+        'whatsapp_template_name': 'doodhbee_monthly_bill',
+        'whatsapp_template_lang': 'en',
+        'whatsapp_template_status': 'approved',
+        'whatsapp_template_header_type': 'document',
+      });
+
+      expect(wa.isMetaCloud, true);
+      expect(wa.isConnected, true);
+      expect(wa.isEmbeddedSignup, true);
+      expect(wa.qualityRating, 'GREEN');
+      expect(wa.templateStatus, 'APPROVED');
+      expect(wa.tokenPreview, 'EAAG••••••••4321');
+
+      final cfg = MetaEmbeddedSignupConfig.fromJson({
+        'enabled': 1,
+        'app_id': '2373309000097759',
+        'config_id': '3143524932663630',
+        'graph_version': 'v21.0',
+      });
+      expect(cfg.enabled, true);
+      expect(cfg.appId, '2373309000097759');
+      expect(cfg.configId, '3143524932663630');
+    });
+
+    test('WhatsApp Meta endpoints and bridge URL builder match backend routes', () {
+      expect(ApiConstants.settingsWhatsApp, '/settings/whatsapp');
+      expect(ApiConstants.settingsWhatsAppMetaConfig, '/settings/whatsapp/meta-config');
+      expect(ApiConstants.settingsWhatsAppMetaConnect, '/settings/whatsapp/meta-connect');
+      expect(ApiConstants.settingsWhatsAppMetaSync, '/settings/whatsapp/meta-sync');
+      expect(ApiConstants.settingsWhatsAppMetaTemplate, '/settings/whatsapp/meta-template');
+      expect(ApiConstants.settingsWhatsAppMetaDisconnect, '/settings/whatsapp/meta-disconnect');
+      expect(ApiConstants.settingsWhatsAppTest, '/settings/whatsapp/test');
+      expect(
+        ApiConstants.whatsappEmbeddedSignupBridgeUrl('https://www.doodhbee.com/api'),
+        'https://www.doodhbee.com/whatsapp/embedded-signup-bridge',
+      );
+      expect(
+        ApiConstants.whatsappEmbeddedSignupBridgeUrl('http://localhost/doodhbee/api/'),
+        'http://localhost/doodhbee/whatsapp/embedded-signup-bridge',
+      );
     });
   });
 }
