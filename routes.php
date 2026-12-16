@@ -124,6 +124,11 @@ return function (Router $router): void {
     $router->post('/settings/profile', [SettingsController::class, 'updateProfile'], ['tenant']);
     $router->post('/settings/taxes', [SettingsController::class, 'updateTaxes'], ['tenant']);
     $router->post('/settings/whatsapp', [SettingsController::class, 'updateWhatsApp'], ['tenant']);
+    $router->post('/settings/whatsapp/meta-connect', [SettingsController::class, 'metaConnect'], ['tenant']);
+    $router->post('/settings/whatsapp/meta-sync', [SettingsController::class, 'metaSync'], ['tenant']);
+    $router->post('/settings/whatsapp/meta-template', [SettingsController::class, 'metaTemplate'], ['tenant']);
+    $router->post('/settings/whatsapp/meta-disconnect', [SettingsController::class, 'metaDisconnect'], ['tenant']);
+    $router->post('/settings/whatsapp/test', [SettingsController::class, 'testWhatsApp'], ['tenant']);
     $router->post('/settings/products', [SettingsController::class, 'addProduct'], ['tenant']);
     $router->post('/settings/products/{id}/toggle', [SettingsController::class, 'toggleProduct'], ['tenant']);
     $router->post('/settings/products/{id}/delete', [SettingsController::class, 'deleteProduct'], ['tenant']);

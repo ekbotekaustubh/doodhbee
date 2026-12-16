@@ -151,6 +151,12 @@ return function (Router $router): void {
     $router->post('/api/settings/upi', [SettingsApiController::class, 'updateUpi'], ['api.tenant']);
     $router->put('/api/settings/whatsapp', [SettingsApiController::class, 'updateWhatsApp'], ['api.tenant']);
     $router->post('/api/settings/whatsapp', [SettingsApiController::class, 'updateWhatsApp'], ['api.tenant']);
+    $router->get('/api/settings/whatsapp/meta-config', [SettingsApiController::class, 'getWhatsAppMetaConfig'], ['api.tenant']);
+    $router->post('/api/settings/whatsapp/meta-connect', [SettingsApiController::class, 'connectWhatsAppMeta'], ['api.tenant']);
+    $router->post('/api/settings/whatsapp/meta-sync', [SettingsApiController::class, 'syncWhatsAppMeta'], ['api.tenant']);
+    $router->post('/api/settings/whatsapp/meta-template', [SettingsApiController::class, 'provisionWhatsAppTemplate'], ['api.tenant']);
+    $router->post('/api/settings/whatsapp/meta-disconnect', [SettingsApiController::class, 'disconnectWhatsAppMeta'], ['api.tenant']);
+    $router->post('/api/settings/whatsapp/test', [SettingsApiController::class, 'testWhatsApp'], ['api.tenant']);
     $router->get('/api/settings/charges', [SettingsApiController::class, 'getCharges'], ['api.tenant']);
     $router->post('/api/settings/charges', [SettingsApiController::class, 'addCharge'], ['api.tenant']);
     $router->post('/api/settings/charges/{id}/toggle', [SettingsApiController::class, 'toggleCharge'], ['api.tenant']);
@@ -178,6 +184,7 @@ return function (Router $router): void {
     $router->post('/api/webhooks/razorpay', [WebhookApiController::class, 'razorpay']);
     $router->get('/api/webhooks/whatsapp', [WebhookApiController::class, 'whatsappVerify']);
     $router->post('/api/webhooks/whatsapp', [WebhookApiController::class, 'whatsappEvent']);
+    $router->post('/api/webhooks/meta/data-deletion', [WebhookApiController::class, 'metaDataDeletion']);
 
     // 11. Super Admin Platform Governance
     $router->get('/api/admin/stats', [AdminApiController::class, 'stats'], ['api.admin']);

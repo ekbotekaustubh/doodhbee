@@ -9,10 +9,13 @@ use App\Core\Env;
 final class WhatsAppService
 {
     private Database $db;
+    /** @var ?callable */
+    private $httpClient;
 
-    public function __construct(?Database $db = null)
+    public function __construct(?Database $db = null, ?callable $httpClient = null)
     {
         $this->db = $db ?? Database::getInstance();
+        $this->httpClient = $httpClient;
     }
 
     /**
@@ -287,9 +290,16 @@ final class WhatsAppService
     public function processSingleMessage(int $messageId, ?string $overrideProvider = null): array
     {
         $msg = $this->db->fetchOne(
-            "SELECT wm.*, ts.whatsapp_provider, ts.whatsapp_api_token, ts.whatsapp_phone_number_id
+            "SELECT wm.*,
+                    ts.whatsapp_provider, ts.whatsapp_api_token, ts.whatsapp_token_encrypted,
+                    ts.whatsapp_phone_number_id, ts.whatsapp_template_name, ts.whatsapp_template_lang,
+                    ts.whatsapp_template_status, ts.whatsapp_template_header_type, ts.upi_id,
+                    i.billing_month, i.billing_year, i.final_amount, i.total_units,
+                    t.business_name
              FROM whatsapp_messages wm
              LEFT JOIN tenant_settings ts ON ts.tenant_id = wm.tenant_id
+             LEFT JOIN invoices i ON i.id = wm.invoice_id
+             LEFT JOIN tenants t ON t.id = wm.tenant_id
              WHERE wm.id = ?",
             [$messageId]
         );
@@ -407,7 +417,7 @@ final class WhatsAppService
     public function getInvoiceMessageStatus(int $tenantId, int $invoiceId): ?array
     {
         return $this->db->fetchOne(
-            "SELECT id, status, provider, provider_message_id, sent_at, error_message, created_at, attempts
+            "SELECT id, status, provider, provider_message_id, sent_at, delivered_at, read_at, error_message, created_at, attempts
              FROM whatsapp_messages
              WHERE tenant_id = ? AND invoice_id = ?
              ORDER BY id DESC LIMIT 1",
@@ -516,61 +526,192 @@ final class WhatsAppService
     }
 
     /**
-     * Send via Meta WhatsApp Cloud API (Graph API).
+     * Sanitize a single-line parameter for Meta WhatsApp Message Templates.
      */
-    private function sendViaMetaCloud(array $message): array
+    public static function sanitizeTemplateParam(string $value, string $fallback = '-'): string
     {
-        $token = !empty($message['whatsapp_api_token']) ? $message['whatsapp_api_token'] : Env::get('WHATSAPP_CLOUD_API_TOKEN');
-        $phoneId = !empty($message['whatsapp_phone_number_id']) ? $message['whatsapp_phone_number_id'] : Env::get('WHATSAPP_PHONE_NUMBER_ID');
+        $clean = preg_replace('/[\r\n\t]+/', ' ', trim($value)) ?? '';
+        $clean = preg_replace('/ {2,}/', ' ', $clean) ?? '';
+        $clean = trim($clean);
+        return $clean !== '' ? mb_strimwidth($clean, 0, 200, '...') : $fallback;
+    }
 
-        if (empty($token) || empty($phoneId)) {
+    /**
+     * Build the Meta Cloud API message payload (Utility Template when configured & active, or Document fallback).
+     *
+     * @return array<string, mixed>
+     */
+    public function buildMetaCloudPayload(array $message): array
+    {
+        $tenantId = (int)($message['tenant_id'] ?? 1);
+        $invoiceId = (int)($message['invoice_id'] ?? 0);
+        $pdfUrl = self::getPublicPdfUrl($invoiceId, $tenantId);
+        $custNameClean = preg_replace('/[^a-zA-Z0-9_-]/', '_', (string)($message['recipient_name'] ?? 'Bill'));
+
+        if (!empty($message['billing_month']) && !empty($message['billing_year'])) {
+            $ts = mktime(0, 0, 0, (int)$message['billing_month'], 10, (int)$message['billing_year']);
+            $monthLabel = date('F Y', $ts);
+            $monthFile = date('M_Y', $ts);
+        } else {
+            $monthLabel = date('F Y');
+            $monthFile = date('M_Y');
+        }
+        $filename = "Milk_Bill_{$custNameClean}_{$monthFile}.pdf";
+
+        $templateName = trim((string)($message['whatsapp_template_name'] ?? ''));
+        $templateStatus = strtoupper(trim((string)($message['whatsapp_template_status'] ?? '')));
+
+        if ($templateName !== '' && !in_array($templateStatus, ['PENDING', 'REJECTED', 'PAUSED', 'DISABLED'], true)) {
+            $templateLang = trim((string)($message['whatsapp_template_lang'] ?? 'en')) ?: 'en';
+            $headerType = strtolower(trim((string)($message['whatsapp_template_header_type'] ?? 'document'))) ?: 'document';
+
+            $customerParam = self::sanitizeTemplateParam((string)($message['recipient_name'] ?? 'Customer'), 'Customer');
+            $periodParam = self::sanitizeTemplateParam($monthLabel, date('F Y'));
+            $amountParam = isset($message['final_amount'])
+                ? ('₹' . number_format((float)$message['final_amount'], 2))
+                : 'See attached bill';
+            $upiOrDairy = !empty($message['upi_id'])
+                ? (string)$message['upi_id']
+                : (!empty($message['business_name']) ? (string)$message['business_name'] : 'DoodhBee Dairy');
+            $paymentParam = self::sanitizeTemplateParam($upiOrDairy, 'DoodhBee Dairy');
+
+            $components = [];
+            if ($headerType === 'document') {
+                $components[] = [
+                    'type' => 'header',
+                    'parameters' => [
+                        [
+                            'type' => 'document',
+                            'document' => [
+                                'link' => $pdfUrl,
+                                'filename' => $filename,
+                            ],
+                        ],
+                    ],
+                ];
+            } elseif ($headerType === 'text') {
+                $components[] = [
+                    'type' => 'header',
+                    'parameters' => [
+                        [
+                            'type' => 'text',
+                            'text' => $periodParam,
+                        ],
+                    ],
+                ];
+            }
+
+            $bodyParams = [
+                ['type' => 'text', 'text' => $customerParam],
+                ['type' => 'text', 'text' => $periodParam],
+                ['type' => 'text', 'text' => $amountParam],
+                ['type' => 'text', 'text' => $paymentParam],
+            ];
+            if ($headerType !== 'document') {
+                $bodyParams[] = ['type' => 'text', 'text' => $pdfUrl];
+            }
+
+            $components[] = [
+                'type' => 'body',
+                'parameters' => $bodyParams,
+            ];
+
             return [
-                'success' => false,
-                'error' => 'Meta Cloud API credentials missing (Token or Phone Number ID). Please enter your Meta keys in Settings -> WhatsApp Gateway, or use "WhatsApp Web" to send manually.',
+                'messaging_product' => 'whatsapp',
+                'recipient_type' => 'individual',
+                'to' => $message['recipient_phone'],
+                'type' => 'template',
+                'template' => [
+                    'name' => $templateName,
+                    'language' => [
+                        'code' => $templateLang,
+                    ],
+                    'components' => $components,
+                ],
             ];
         }
 
-        $pdfUrl = self::getPublicPdfUrl((int)$message['invoice_id'], (int)$message['tenant_id']);
-        $custName = preg_replace('/[^a-zA-Z0-9_-]/', '_', (string)($message['recipient_name'] ?? 'Bill'));
-        $monthName = date('M_Y');
-        $filename = "Milk_Bill_{$custName}_{$monthName}.pdf";
-
-        $url = "https://graph.facebook.com/v21.0/{$phoneId}/messages";
-        // Deliver directly as a PDF document attachment with invoice caption
-        $payload = [
+        // Fallback: direct PDF document attachment (for in-window messages or manual setup without template)
+        return [
             'messaging_product' => 'whatsapp',
             'recipient_type' => 'individual',
             'to' => $message['recipient_phone'],
             'type' => 'document',
             'document' => [
                 'link' => $pdfUrl,
-                'caption' => mb_strimwidth($message['message_body'], 0, 1024, '...'),
+                'caption' => mb_strimwidth((string)($message['message_body'] ?? ''), 0, 1024, '...'),
                 'filename' => $filename,
             ],
         ];
+    }
 
-        $ch = curl_init($url);
-        curl_setopt_array($ch, [
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => json_encode($payload),
-            CURLOPT_HTTPHEADER => [
-                'Authorization: Bearer ' . $token,
-                'Content-Type: application/json',
-            ],
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => 15,
-        ]);
-
-        $response = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $curlError = curl_error($ch);
-        curl_close($ch);
-
-        if ($curlError) {
-            return ['success' => false, 'error' => 'cURL error: ' . $curlError];
+    /**
+     * Send via Meta WhatsApp Cloud API (Graph API).
+     */
+    private function sendViaMetaCloud(array $message): array
+    {
+        $rawToken = trim((string)($message['whatsapp_api_token'] ?? ''));
+        $isEncrypted = (int)($message['whatsapp_token_encrypted'] ?? 0);
+        if ($rawToken !== '') {
+            try {
+                $token = MetaEmbeddedSignupService::decryptToken($rawToken, $isEncrypted);
+            } catch (\Throwable $e) {
+                return [
+                    'success' => false,
+                    'error' => 'Unable to decrypt Meta Cloud API token. Please reconnect WhatsApp Business Account in Settings.',
+                ];
+            }
+        } else {
+            $token = trim((string)Env::get('WHATSAPP_CLOUD_API_TOKEN', ''));
         }
 
-        $data = json_decode((string)$response, true);
+        $phoneId = !empty($message['whatsapp_phone_number_id']) ? (string)$message['whatsapp_phone_number_id'] : (string)Env::get('WHATSAPP_PHONE_NUMBER_ID', '');
+
+        if ($token === '' || $phoneId === '') {
+            return [
+                'success' => false,
+                'error' => 'Meta Cloud API credentials missing (Token or Phone Number ID). Please connect your WhatsApp Business Account in Settings -> WhatsApp Gateway, or use "WhatsApp Web" to send manually.',
+            ];
+        }
+
+        $graphVersion = MetaEmbeddedSignupService::getGraphVersion();
+        $url = "https://graph.facebook.com/{$graphVersion}/{$phoneId}/messages";
+        $payload = $this->buildMetaCloudPayload($message);
+
+        if ($this->httpClient !== null) {
+            $res = ($this->httpClient)('POST', $url, [
+                'Authorization: Bearer ' . $token,
+                'Content-Type: application/json',
+            ], $payload);
+            if (!empty($res['error'])) {
+                return ['success' => false, 'error' => (string)$res['error']];
+            }
+            $httpCode = (int)($res['status'] ?? 0);
+            $data = $res['json'] ?? json_decode((string)($res['body'] ?? ''), true);
+        } else {
+            $ch = curl_init($url);
+            curl_setopt_array($ch, [
+                CURLOPT_POST => true,
+                CURLOPT_POSTFIELDS => json_encode($payload),
+                CURLOPT_HTTPHEADER => [
+                    'Authorization: Bearer ' . $token,
+                    'Content-Type: application/json',
+                ],
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_TIMEOUT => 15,
+            ]);
+
+            $response = curl_exec($ch);
+            $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            $curlError = curl_error($ch);
+            curl_close($ch);
+
+            if ($curlError) {
+                return ['success' => false, 'error' => 'cURL error: ' . $curlError];
+            }
+            $data = json_decode((string)$response, true);
+        }
+
         if ($httpCode >= 200 && $httpCode < 300 && !empty($data['messages'][0]['id'])) {
             return [
                 'success' => true,

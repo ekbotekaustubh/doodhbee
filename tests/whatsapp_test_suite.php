@@ -788,8 +788,503 @@ PHP;
     }
 }, $passed, $failed);
 
+// TEST 16: Token Encryption, Decryption, Masking & Plaintext Fallback
+runTest("Token Encryption (AES-256-GCM), Masking & Legacy Plaintext Fallback", function () {
+    $plain = 'EAAG_SUPER_SECRET_TOKEN_XYZ_987654321';
+    $enc = \App\Services\MetaEmbeddedSignupService::encryptToken($plain);
+    if (!str_starts_with($enc, 'enc:v1:') || str_contains($enc, $plain)) {
+        throw new \Exception("Token encryption did not produce expected encrypted envelope");
+    }
+
+    $dec = \App\Services\MetaEmbeddedSignupService::decryptToken($enc, 1);
+    if ($dec !== $plain) {
+        throw new \Exception("Decrypted token mismatch: expected '{$plain}', got '{$dec}'");
+    }
+
+    // Legacy plaintext fallback when whatsapp_token_encrypted = 0
+    $legacy = \App\Services\MetaEmbeddedSignupService::decryptToken('EAAG_LEGACY_PLAIN', 0);
+    if ($legacy !== 'EAAG_LEGACY_PLAIN') {
+        throw new \Exception("Legacy plaintext fallback failed");
+    }
+
+    // Tampered ciphertext must throw
+    $tampered = substr($enc, 0, -4) . 'AAAA';
+    $threw = false;
+    try {
+        \App\Services\MetaEmbeddedSignupService::decryptToken($tampered, 1);
+    } catch (\Throwable $e) {
+        $threw = true;
+    }
+    if (!$threw) {
+        throw new \Exception("Tampered ciphertext did not fail decryption");
+    }
+
+    $masked = \App\Services\MetaEmbeddedSignupService::maskToken($plain);
+    if ($masked !== 'EAAG••••••••4321') {
+        throw new \Exception("Unexpected masked token output: " . (string)$masked);
+    }
+}, $passed, $failed);
+
+// TEST 17: Token Masking in GET /api/settings & Preservation on Partial Update
+runTest("Settings API Token Masking & Partial Update Preservation", function () use ($db) {
+    $plainToken = 'test_token_mask_' . bin2hex(random_bytes(16));
+    $db->execute(
+        "INSERT INTO api_tokens (tenant_id, token_hash, token_type, name, expires_at)
+         VALUES (1, ?, 'tenant', 'PHPUnit Mask Runner', DATE_ADD(NOW(), INTERVAL 1 DAY))",
+        [hash('sha256', $plainToken)]
+    );
+
+    if (session_status() === PHP_SESSION_NONE) {
+        @session_start();
+    }
+    $_SESSION['tenant'] = [
+        'id' => 1,
+        'role' => 'admin',
+        'business_name' => 'Krishna Pure Milk Dairy',
+        'status' => 'active',
+    ];
+
+    try {
+        // 1. Save token via API (should store encrypted)
+        $saveRes = \App\Core\ApiClient::post('/api/settings/whatsapp', [
+            'whatsapp_provider' => 'meta_cloud',
+            'whatsapp_phone_number_id' => '112233445566778',
+            'whatsapp_api_token' => 'EAAG_MASKED_TEST_TOKEN_9988',
+            'whatsapp_template_name' => 'doodhbee_monthly_bill',
+            'whatsapp_template_lang' => 'en',
+        ], $plainToken);
+        if (!$saveRes['success']) {
+            throw new \Exception("Failed to save WhatsApp settings: " . json_encode($saveRes));
+        }
+
+        $dbRow = $db->fetchOne("SELECT whatsapp_api_token, whatsapp_token_encrypted FROM tenant_settings WHERE tenant_id = 1");
+        if ((int)$dbRow['whatsapp_token_encrypted'] !== 1 || !str_starts_with((string)$dbRow['whatsapp_api_token'], 'enc:v1:')) {
+            throw new \Exception("Saved manual token was not encrypted at rest");
+        }
+
+        // 2. GET /api/settings must NOT expose raw whatsapp_api_token
+        $getRes = \App\Core\ApiClient::get('/api/settings', [], $plainToken);
+        if (!$getRes['success']) {
+            throw new \Exception("GET /api/settings failed");
+        }
+        $s = $getRes['data']['settings'] ?? [];
+        if (array_key_exists('whatsapp_api_token', $s)) {
+            throw new \Exception("GET /api/settings leaked whatsapp_api_token key");
+        }
+        if (empty($s['whatsapp_has_token']) || ($s['whatsapp_token_preview'] ?? '') !== 'EAAG••••••••9988') {
+            throw new \Exception("GET /api/settings token preview mismatch: " . json_encode($s));
+        }
+        $metaPub = $getRes['data']['meta_embedded_signup'] ?? [];
+        if (array_key_exists('app_secret', $metaPub) || empty($metaPub['graph_version'])) {
+            throw new \Exception("meta_embedded_signup public config malformed or leaked secret");
+        }
+
+        // 3. Submit updateWhatsApp with empty token -> must preserve existing encrypted token!
+        $partialRes = \App\Core\ApiClient::post('/api/settings/whatsapp', [
+            'whatsapp_provider' => 'meta_cloud',
+            'whatsapp_phone_number_id' => '112233445566778',
+            'whatsapp_api_token' => '',
+        ], $plainToken);
+        if (!$partialRes['success'] || empty($partialRes['data']['whatsapp_has_token'])) {
+            throw new \Exception("Partial update cleared existing token instead of preserving it");
+        }
+        $afterDb = $db->fetchOne("SELECT whatsapp_api_token FROM tenant_settings WHERE tenant_id = 1");
+        if ($afterDb['whatsapp_api_token'] !== $dbRow['whatsapp_api_token']) {
+            throw new \Exception("Encrypted token changed unexpectedly on empty token submit");
+        }
+    } finally {
+        $db->execute(
+            "UPDATE tenant_settings SET whatsapp_provider = 'browser', whatsapp_api_token = NULL, whatsapp_token_encrypted = 0,
+             whatsapp_phone_number_id = NULL, whatsapp_template_name = NULL, whatsapp_connection_status = 'disconnected' WHERE tenant_id = 1"
+        );
+    }
+}, $passed, $failed);
+
+// TEST 18: MetaEmbeddedSignupService Full Flow with Mocked Graph API
+runTest("MetaEmbeddedSignupService Full Flow (Mocked Graph API)", function () use ($db) {
+    $calls = [];
+    $mockHttp = function (string $method, string $url, array $headers = [], array|string|null $body = null) use (&$calls): array {
+        $calls[] = [$method, $url, $body];
+
+        if ($method === 'GET' && str_contains($url, '/oauth/access_token')) {
+            return ['status' => 200, 'body' => '', 'json' => ['access_token' => 'EAAG_EXCHANGED_WABA_TOKEN_777', 'token_type' => 'bearer'], 'error' => null];
+        }
+        if ($method === 'POST' && str_ends_with($url, '/subscribed_apps')) {
+            return ['status' => 200, 'body' => '', 'json' => ['success' => true], 'error' => null];
+        }
+        if ($method === 'GET' && str_contains($url, '/998877665544332')) {
+            return ['status' => 200, 'body' => '', 'json' => [
+                'display_phone_number' => '+91 98765 43210',
+                'verified_name' => 'Krishna Pure Dairy',
+                'quality_rating' => 'GREEN',
+                'code_verification_status' => 'VERIFIED',
+            ], 'error' => null];
+        }
+        if ($method === 'POST' && str_ends_with($url, '/998877665544332/register')) {
+            return ['status' => 200, 'body' => '', 'json' => ['success' => true], 'error' => null];
+        }
+        if ($method === 'GET' && str_contains($url, '/message_templates')) {
+            // Return empty on initial check, APPROVED on subsequent sync check
+            $isSync = count(array_filter($calls, fn($c) => str_contains($c[1], '/message_templates'))) > 1;
+            if (!$isSync) {
+                return ['status' => 200, 'body' => '', 'json' => ['data' => []], 'error' => null];
+            }
+            return ['status' => 200, 'body' => '', 'json' => ['data' => [[
+                'name' => 'doodhbee_monthly_bill',
+                'language' => 'en',
+                'status' => 'APPROVED',
+                'components' => [['type' => 'HEADER', 'format' => 'DOCUMENT']],
+            ]]], 'error' => null];
+        }
+        if ($method === 'POST' && str_contains($url, '/uploads?')) {
+            return ['status' => 200, 'body' => '', 'json' => ['id' => 'upload:session123'], 'error' => null];
+        }
+        if ($method === 'POST' && str_ends_with($url, '/upload:session123')) {
+            return ['status' => 200, 'body' => '', 'json' => ['h' => '4::sampleHandle123'], 'error' => null];
+        }
+        if ($method === 'POST' && str_ends_with($url, '/message_templates')) {
+            return ['status' => 200, 'body' => '', 'json' => ['id' => 'tpl_1', 'status' => 'PENDING'], 'error' => null];
+        }
+        if ($method === 'GET' && str_ends_with($url, '/subscribed_apps')) {
+            return ['status' => 200, 'body' => '', 'json' => ['data' => [['whatsapp_business_api_data' => ['id' => '123']]]], 'error' => null];
+        }
+        if ($method === 'POST' && str_ends_with($url, '/998877665544332/messages')) {
+            return ['status' => 200, 'body' => '', 'json' => ['messages' => [['id' => 'wamid.TEST_MSG_001']]], 'error' => null];
+        }
+        if ($method === 'DELETE' && str_ends_with($url, '/subscribed_apps')) {
+            return ['status' => 200, 'body' => '', 'json' => ['success' => true], 'error' => null];
+        }
+        return ['status' => 404, 'body' => 'unmocked', 'json' => null, 'error' => "Unmocked {$method} {$url}"];
+    };
+
+    $prevAppId = $_ENV['META_APP_ID'] ?? null;
+    $prevSecret = $_ENV['META_APP_SECRET'] ?? null;
+    $prevCfg = $_ENV['META_EMBEDDED_SIGNUP_CONFIG_ID'] ?? null;
+    $_ENV['META_APP_ID'] = '2373309000097759';
+    $_ENV['META_APP_SECRET'] = 'e44332d0bf61ecfdf5369773c2b19fd0';
+    $_ENV['META_EMBEDDED_SIGNUP_CONFIG_ID'] = '3143524932663630';
+
+    try {
+        $svc = new \App\Services\MetaEmbeddedSignupService($db, $mockHttp);
+        $pub = $svc->getPublicConfig();
+        if (!$pub['enabled'] || $pub['app_id'] !== '2373309000097759' || isset($pub['app_secret'])) {
+            throw new \Exception("getPublicConfig failed: " . json_encode($pub));
+        }
+
+        // Validation guard
+        $badCaught = false;
+        try {
+            $svc->completeSignup(1, ['code' => 'abc', 'waba_id' => 'not_numeric', 'phone_number_id' => '123']);
+        } catch (\InvalidArgumentException $e) {
+            $badCaught = true;
+        }
+        if (!$badCaught) {
+            throw new \Exception("Expected InvalidArgumentException for non-numeric waba_id");
+        }
+
+        // Complete signup
+        $res = $svc->completeSignup(1, [
+            'code' => 'AQ_TEST_CODE_123',
+            'waba_id' => '554433221100998',
+            'phone_number_id' => '998877665544332',
+            'business_id' => '776655443322110',
+            'pin' => '123456',
+        ]);
+        if ($res['whatsapp_connection_status'] !== 'connected' || $res['whatsapp_verified_name'] !== 'Krishna Pure Dairy' || $res['whatsapp_template_name'] !== 'doodhbee_monthly_bill') {
+            throw new \Exception("completeSignup returned unexpected result: " . json_encode($res));
+        }
+
+        // Verify encrypted token in DB
+        $row = $db->fetchOne("SELECT * FROM tenant_settings WHERE tenant_id = 1");
+        if ((int)$row['whatsapp_token_encrypted'] !== 1 || $row['whatsapp_waba_id'] !== '554433221100998' || $row['whatsapp_connection_type'] !== 'embedded_signup') {
+            throw new \Exception("DB state mismatch after completeSignup: " . json_encode($row));
+        }
+        if (\App\Services\MetaEmbeddedSignupService::decryptToken($row['whatsapp_api_token'], 1) !== 'EAAG_EXCHANGED_WABA_TOKEN_777') {
+            throw new \Exception("Stored token decryption mismatch");
+        }
+
+        // Sync status -> template becomes APPROVED
+        $sync = $svc->syncConnectionStatus(1);
+        if ($sync['whatsapp_template_status'] !== 'APPROVED' || $sync['webhook_subscribed'] !== true) {
+            throw new \Exception("syncConnectionStatus failed: " . json_encode($sync));
+        }
+
+        // Send test message
+        $testRes = $svc->sendTestMessage(1, '9876543210');
+        if (!$testRes['success'] || $testRes['message_id'] !== 'wamid.TEST_MSG_001') {
+            throw new \Exception("sendTestMessage failed: " . json_encode($testRes));
+        }
+
+        // Signed request verification for Meta data deletion
+        $payloadB64 = rtrim(strtr(base64_encode(json_encode(['user_id' => 'meta_u_123'])), '+/', '-_'), '=');
+        $sigB64 = rtrim(strtr(base64_encode(hash_hmac('sha256', $payloadB64, $_ENV['META_APP_SECRET'], true)), '+/', '-_'), '=');
+        $verifiedData = $svc->verifyMetaSignedRequest("{$sigB64}.{$payloadB64}");
+        if (!$verifiedData || ($verifiedData['user_id'] ?? '') !== 'meta_u_123') {
+            throw new \Exception("verifyMetaSignedRequest failed");
+        }
+        if ($svc->verifyMetaSignedRequest("bad_sig.{$payloadB64}") !== null) {
+            throw new \Exception("Tampered signed_request was not rejected");
+        }
+
+        // Disconnect
+        $disc = $svc->disconnect(1);
+        if ($disc['whatsapp_provider'] !== 'browser' || $disc['whatsapp_connection_status'] !== 'disconnected' || !$disc['remote_unsubscribed']) {
+            throw new \Exception("disconnect failed: " . json_encode($disc));
+        }
+    } finally {
+        if ($prevAppId === null) unset($_ENV['META_APP_ID']); else $_ENV['META_APP_ID'] = $prevAppId;
+        if ($prevSecret === null) unset($_ENV['META_APP_SECRET']); else $_ENV['META_APP_SECRET'] = $prevSecret;
+        if ($prevCfg === null) unset($_ENV['META_EMBEDDED_SIGNUP_CONFIG_ID']); else $_ENV['META_EMBEDDED_SIGNUP_CONFIG_ID'] = $prevCfg;
+        $db->execute(
+            "UPDATE tenant_settings SET whatsapp_provider = 'browser', whatsapp_api_token = NULL, whatsapp_token_encrypted = 0,
+             whatsapp_phone_number_id = NULL, whatsapp_waba_id = NULL, whatsapp_meta_business_id = NULL,
+             whatsapp_display_phone = NULL, whatsapp_verified_name = NULL, whatsapp_quality_rating = NULL,
+             whatsapp_connection_type = 'manual', whatsapp_connection_status = 'disconnected', whatsapp_connected_at = NULL,
+             whatsapp_template_name = NULL, whatsapp_template_status = NULL WHERE tenant_id = 1"
+        );
+    }
+}, $passed, $failed);
+
+// TEST 19: WhatsAppService Template vs Document Payload & Encrypted Token Dispatch
+runTest("WhatsAppService Template vs Document Payload & Encrypted Token Dispatch", function () use ($db) {
+    $capturedPayloads = [];
+    $capturedAuth = null;
+    $mockHttp = function (string $method, string $url, array $headers = [], array|string|null $body = null) use (&$capturedPayloads, &$capturedAuth): array {
+        $capturedPayloads[] = $body;
+        foreach ($headers as $h) {
+            if (str_starts_with($h, 'Authorization: Bearer ')) {
+                $capturedAuth = substr($h, 22);
+            }
+        }
+        return [
+            'status' => 200,
+            'body' => '',
+            'json' => ['messages' => [['id' => 'wamid.TPL_DISPATCH_01']]],
+            'error' => null,
+        ];
+    };
+
+    $svc = new WhatsAppService($db, $mockHttp);
+
+    // 1. Document fallback payload when no template is configured
+    $docPayload = $svc->buildMetaCloudPayload([
+        'tenant_id' => 1,
+        'invoice_id' => 101,
+        'recipient_phone' => '919876543210',
+        'recipient_name' => 'Rahul Sharma',
+        'message_body' => 'Monthly bill ready',
+    ]);
+    if (($docPayload['type'] ?? '') !== 'document' || empty($docPayload['document']['link'])) {
+        throw new \Exception("Expected document payload fallback, got: " . json_encode($docPayload));
+    }
+
+    // 2. Utility template payload when template is APPROVED
+    $tplPayload = $svc->buildMetaCloudPayload([
+        'tenant_id' => 1,
+        'invoice_id' => 101,
+        'recipient_phone' => '919876543210',
+        'recipient_name' => "Rahul\nSharma",
+        'billing_month' => 12,
+        'billing_year' => 2026,
+        'final_amount' => 1850.50,
+        'upi_id' => 'krishna@oksbi',
+        'whatsapp_template_name' => 'doodhbee_monthly_bill',
+        'whatsapp_template_lang' => 'en',
+        'whatsapp_template_status' => 'APPROVED',
+        'whatsapp_template_header_type' => 'document',
+    ]);
+    if (($tplPayload['type'] ?? '') !== 'template' || ($tplPayload['template']['name'] ?? '') !== 'doodhbee_monthly_bill') {
+        throw new \Exception("Expected template payload, got: " . json_encode($tplPayload));
+    }
+    $bodyText0 = $tplPayload['template']['components'][1]['parameters'][0]['text'] ?? '';
+    if (str_contains($bodyText0, "\n")) {
+        throw new \Exception("Template parameter should not contain newlines");
+    }
+
+    // 3. End-to-end sendSingleInvoiceNow decrypting encrypted token in tenant_settings
+    $inv = $db->fetchOne("SELECT id FROM invoices WHERE tenant_id = 1 ORDER BY id ASC LIMIT 1");
+    $invId = (int)$inv['id'];
+    $plainSecretTok = 'EAAG_PLAIN_FOR_DISPATCH_TEST_42';
+    $encTok = \App\Services\MetaEmbeddedSignupService::encryptToken($plainSecretTok);
+
+    $db->execute(
+        "UPDATE tenant_settings
+         SET whatsapp_provider = 'meta_cloud',
+             whatsapp_api_token = ?,
+             whatsapp_token_encrypted = 1,
+             whatsapp_phone_number_id = '998877665544332',
+             whatsapp_template_name = 'doodhbee_monthly_bill',
+             whatsapp_template_lang = 'en',
+             whatsapp_template_status = 'APPROVED',
+             whatsapp_template_header_type = 'document'
+         WHERE tenant_id = 1",
+        [$encTok]
+    );
+    $db->execute("DELETE FROM whatsapp_messages WHERE tenant_id = 1 AND invoice_id = ?", [$invId]);
+
+    try {
+        $sendRes = $svc->sendSingleInvoiceNow(1, $invId, 'meta_cloud');
+        if (!$sendRes['success'] || ($sendRes['message_id'] ?? '') !== 'wamid.TPL_DISPATCH_01') {
+            throw new \Exception("Mocked meta_cloud template dispatch failed: " . json_encode($sendRes));
+        }
+        if ($capturedAuth !== $plainSecretTok) {
+            throw new \Exception("WhatsAppService did not decrypt token before sending Authorization header");
+        }
+        if (($capturedPayloads[0]['type'] ?? '') !== 'template') {
+            throw new \Exception("Expected dispatched payload type 'template'");
+        }
+    } finally {
+        $db->execute("DELETE FROM whatsapp_messages WHERE tenant_id = 1 AND invoice_id = ?", [$invId]);
+        $db->execute(
+            "UPDATE tenant_settings SET whatsapp_provider = 'browser', whatsapp_api_token = NULL, whatsapp_token_encrypted = 0,
+             whatsapp_phone_number_id = NULL, whatsapp_template_name = NULL, whatsapp_template_status = NULL WHERE tenant_id = 1"
+        );
+    }
+}, $passed, $failed);
+
+// TEST 20: Multi-Tenant Webhook Routing, Signature Enforcement & Data Deletion
+runTest("Multi-Tenant Webhook Routing, Quality/Template Updates & Signature Check", function () use ($db) {
+    $inv = $db->fetchOne("SELECT id, customer_id FROM invoices WHERE tenant_id = 1 ORDER BY id ASC LIMIT 1");
+    $invId = (int)$inv['id'];
+    $custId = (int)$inv['customer_id'];
+
+    $wabaId = '554433221100998';
+    $phoneId = '998877665544332';
+    $wamid = 'wamid.WEBHOOK_TEST_' . bin2hex(random_bytes(4));
+
+    $db->execute(
+        "UPDATE tenant_settings
+         SET whatsapp_provider = 'meta_cloud',
+             whatsapp_phone_number_id = ?,
+             whatsapp_waba_id = ?,
+             whatsapp_connection_status = 'connected',
+             whatsapp_quality_rating = 'GREEN',
+             whatsapp_template_name = 'doodhbee_monthly_bill',
+             whatsapp_template_status = 'PENDING'
+         WHERE tenant_id = 1",
+        [$phoneId, $wabaId]
+    );
+
+    $db->execute(
+        "INSERT INTO whatsapp_messages (tenant_id, invoice_id, customer_id, recipient_phone, recipient_name, message_body, status, provider, provider_message_id)
+         VALUES (1, ?, ?, '919876543210', 'Webhook Customer', 'Test body', 'sent', 'meta_cloud', ?)",
+        [$invId, $custId, $wamid]
+    );
+    $msgId = (int)$db->lastInsertId();
+
+    $prevSecret = $_ENV['META_APP_SECRET'] ?? null;
+    $prevSig = $_SERVER['HTTP_X_HUB_SIGNATURE_256'] ?? null;
+    $secret = 'e44332d0bf61ecfdf5369773c2b19fd0';
+    $_ENV['META_APP_SECRET'] = $secret;
+
+    try {
+        $webhookPayload = [
+            'object' => 'whatsapp_business_account',
+            'entry' => [[
+                'id' => $wabaId,
+                'changes' => [
+                    [
+                        'field' => 'messages',
+                        'value' => [
+                            'metadata' => ['phone_number_id' => $phoneId],
+                            'statuses' => [
+                                ['id' => $wamid, 'status' => 'delivered', 'timestamp' => (string)time()],
+                                ['id' => $wamid, 'status' => 'read', 'timestamp' => (string)(time() + 5)],
+                            ],
+                        ],
+                    ],
+                    [
+                        'field' => 'phone_number_quality_update',
+                        'value' => [
+                            'metadata' => ['phone_number_id' => $phoneId],
+                            'event' => 'YELLOW',
+                        ],
+                    ],
+                    [
+                        'field' => 'message_template_status_update',
+                        'value' => [
+                            'event' => 'APPROVED',
+                            'message_template_name' => 'doodhbee_monthly_bill',
+                        ],
+                    ],
+                ],
+            ]],
+        ];
+
+        // 1. Invalid signature must be rejected (403)
+        $_SERVER['HTTP_X_HUB_SIGNATURE_256'] = 'sha256=invalid';
+        $badSigRes = \App\Core\ApiClient::post('/api/webhooks/whatsapp', $webhookPayload);
+        if ($badSigRes['status'] !== 403) {
+            throw new \Exception("Expected 403 on invalid webhook signature, got: " . json_encode($badSigRes));
+        }
+
+        // 2. Valid signature updates message delivery/read timestamps, quality rating & template status
+        $_SERVER['HTTP_X_HUB_SIGNATURE_256'] = 'sha256=' . hash_hmac('sha256', (string)json_encode($webhookPayload), $secret);
+        $okRes = \App\Core\ApiClient::post('/api/webhooks/whatsapp', $webhookPayload);
+        if (!$okRes['success'] || ($okRes['data']['status_updates'] ?? 0) !== 2 || ($okRes['data']['account_updates'] ?? 0) !== 2) {
+            throw new \Exception("Webhook processing mismatch: " . json_encode($okRes));
+        }
+
+        $msgRow = $db->fetchOne("SELECT delivered_at, read_at FROM whatsapp_messages WHERE id = ?", [$msgId]);
+        if (empty($msgRow['delivered_at']) || empty($msgRow['read_at'])) {
+            throw new \Exception("delivered_at / read_at not updated by webhook: " . json_encode($msgRow));
+        }
+
+        $tsRow = $db->fetchOne("SELECT whatsapp_quality_rating, whatsapp_template_status FROM tenant_settings WHERE tenant_id = 1");
+        if ($tsRow['whatsapp_quality_rating'] !== 'YELLOW' || $tsRow['whatsapp_template_status'] !== 'APPROVED') {
+            throw new \Exception("Quality rating or template status not updated by webhook: " . json_encode($tsRow));
+        }
+
+        // 3. Account update DISABLED_UPDATE -> status 'error'
+        $accPayload = [
+            'object' => 'whatsapp_business_account',
+            'entry' => [[
+                'id' => $wabaId,
+                'changes' => [[
+                    'field' => 'account_update',
+                    'value' => ['event' => 'DISABLED_UPDATE'],
+                ]],
+            ]],
+        ];
+        $_SERVER['HTTP_X_HUB_SIGNATURE_256'] = 'sha256=' . hash_hmac('sha256', (string)json_encode($accPayload), $secret);
+        $accRes = \App\Core\ApiClient::post('/api/webhooks/whatsapp', $accPayload);
+        if (!$accRes['success']) {
+            throw new \Exception("account_update webhook failed");
+        }
+        $connStatus = $db->fetchValue("SELECT whatsapp_connection_status FROM tenant_settings WHERE tenant_id = 1");
+        if ($connStatus !== 'error') {
+            throw new \Exception("Expected whatsapp_connection_status='error', got: " . (string)$connStatus);
+        }
+
+        // 4. Data Deletion Callback endpoint
+        $payloadB64 = rtrim(strtr(base64_encode(json_encode(['user_id' => 'fb_user_99'])), '+/', '-_'), '=');
+        $sigB64 = rtrim(strtr(base64_encode(hash_hmac('sha256', $payloadB64, $secret, true)), '+/', '-_'), '=');
+        $delRes = \App\Core\ApiClient::post('/api/webhooks/meta/data-deletion', ['signed_request' => "{$sigB64}.{$payloadB64}"]);
+        if ($delRes['status'] !== 200 || empty($delRes['body']['confirmation_code']) || empty($delRes['body']['url'])) {
+            throw new \Exception("Meta data deletion callback failed: " . json_encode($delRes));
+        }
+    } finally {
+        if ($prevSecret === null) unset($_ENV['META_APP_SECRET']); else $_ENV['META_APP_SECRET'] = $prevSecret;
+        if ($prevSig === null) unset($_SERVER['HTTP_X_HUB_SIGNATURE_256']); else $_SERVER['HTTP_X_HUB_SIGNATURE_256'] = $prevSig;
+        $db->execute("DELETE FROM whatsapp_messages WHERE id = ?", [$msgId]);
+        $db->execute(
+            "UPDATE tenant_settings SET whatsapp_provider = 'browser', whatsapp_api_token = NULL, whatsapp_token_encrypted = 0,
+             whatsapp_phone_number_id = NULL, whatsapp_waba_id = NULL, whatsapp_meta_business_id = NULL,
+             whatsapp_display_phone = NULL, whatsapp_verified_name = NULL, whatsapp_quality_rating = NULL,
+             whatsapp_connection_type = 'manual', whatsapp_connection_status = 'disconnected', whatsapp_connected_at = NULL,
+             whatsapp_template_name = NULL, whatsapp_template_status = NULL WHERE tenant_id = 1"
+        );
+    }
+}, $passed, $failed);
+
 // Clean up test messages
-$db->execute("UPDATE tenant_settings SET whatsapp_provider = 'browser', whatsapp_api_token = NULL, whatsapp_phone_number_id = NULL WHERE tenant_id = 1");
+$db->execute(
+    "UPDATE tenant_settings SET whatsapp_provider = 'browser', whatsapp_api_token = NULL, whatsapp_token_encrypted = 0,
+     whatsapp_phone_number_id = NULL, whatsapp_waba_id = NULL, whatsapp_meta_business_id = NULL,
+     whatsapp_display_phone = NULL, whatsapp_verified_name = NULL, whatsapp_quality_rating = NULL,
+     whatsapp_connection_type = 'manual', whatsapp_connection_status = 'disconnected', whatsapp_connected_at = NULL,
+     whatsapp_template_name = NULL, whatsapp_template_status = NULL WHERE tenant_id = 1"
+);
 if (!empty($testInvoiceIds)) {
     $placeholders = implode(',', array_fill(0, count($testInvoiceIds), '?'));
     $db->execute("DELETE FROM whatsapp_messages WHERE tenant_id = 1 AND invoice_id IN ({$placeholders})", $testInvoiceIds);

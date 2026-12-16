@@ -6,6 +6,116 @@ require_once __DIR__ . '/../vendor/autoload.php';
 use App\Core\Database;
 use App\Core\Env;
 
+/**
+ * Split a raw SQL file into individual executable statements while respecting quotes and comments.
+ *
+ * @return string[]
+ */
+function splitSqlStatements(string $sql): array
+{
+    $statements = [];
+    $buffer = '';
+    $len = strlen($sql);
+    $inSingle = false;
+    $inDouble = false;
+    $inBacktick = false;
+    $inLineComment = false;
+    $inBlockComment = false;
+
+    for ($i = 0; $i < $len; $i++) {
+        $ch = $sql[$i];
+        $next = ($i + 1 < $len) ? $sql[$i + 1] : '';
+
+        if ($inLineComment) {
+            if ($ch === "\n") {
+                $inLineComment = false;
+            }
+            continue;
+        }
+
+        if ($inBlockComment) {
+            if ($ch === '*' && $next === '/') {
+                $inBlockComment = false;
+                $i++;
+            }
+            continue;
+        }
+
+        if (!$inSingle && !$inDouble && !$inBacktick) {
+            if (($ch === '-' && $next === '-') || $ch === '#') {
+                if ($ch === '#') {
+                    $inLineComment = true;
+                    continue;
+                }
+                // Standard SQL '-- ' or '--\n' comment
+                $after = ($i + 2 < $len) ? $sql[$i + 2] : '';
+                if ($after === ' ' || $after === "\t" || $after === "\r" || $after === "\n" || $after === '') {
+                    $inLineComment = true;
+                    $i++;
+                    continue;
+                }
+            }
+            if ($ch === '/' && $next === '*') {
+                $inBlockComment = true;
+                $i++;
+                continue;
+            }
+        }
+
+        if ($ch === '\\' && ($inSingle || $inDouble) && $i + 1 < $len) {
+            $buffer .= $ch . $sql[$i + 1];
+            $i++;
+            continue;
+        }
+
+        if ($ch === "'" && !$inDouble && !$inBacktick) {
+            $inSingle = !$inSingle;
+        } elseif ($ch === '"' && !$inSingle && !$inBacktick) {
+            $inDouble = !$inDouble;
+        } elseif ($ch === '`' && !$inSingle && !$inDouble) {
+            $inBacktick = !$inBacktick;
+        }
+
+        if ($ch === ';' && !$inSingle && !$inDouble && !$inBacktick) {
+            $trimmed = trim($buffer);
+            if ($trimmed !== '') {
+                $statements[] = $trimmed;
+            }
+            $buffer = '';
+            continue;
+        }
+
+        $buffer .= $ch;
+    }
+
+    $trimmed = trim($buffer);
+    if ($trimmed !== '') {
+        $statements[] = $trimmed;
+    }
+
+    return $statements;
+}
+
+/**
+ * Discover dated migration files in database/migrations/ sorted chronologically.
+ *
+ * @return array<string, string> Map of filename => absolute path
+ */
+function discoverMigrations(string $migrationsDir): array
+{
+    if (!is_dir($migrationsDir)) {
+        return [];
+    }
+    $files = glob($migrationsDir . '/*.sql') ?: [];
+    sort($files, SORT_STRING);
+
+    $result = [];
+    foreach ($files as $path) {
+        $result[basename($path)] = $path;
+    }
+    return $result;
+}
+
 echo "========================================================\n";
 echo "   DOODHBEE SAAS - DATABASE MIGRATION UTILITY          \n";
 echo "========================================================\n\n";
@@ -16,14 +126,41 @@ try {
     $dbName = Env::get('DB_DATABASE', 'doodhbee');
     echo "• Connected to database: [{$dbName}]\n";
 
+    $isFresh = in_array('--fresh', $argv, true);
+    $isStatus = in_array('--status', $argv, true);
+    $isBaseline = in_array('--baseline', $argv, true);
+
+    $migrationsDir = dirname(__DIR__) . '/database/migrations';
+    $migrationFiles = discoverMigrations($migrationsDir);
+
+    if ($isStatus) {
+        $hasTracker = count($db->fetchAll("SHOW TABLES LIKE 'schema_migrations'")) > 0;
+        $applied = [];
+        if ($hasTracker) {
+            $rows = $db->fetchAll("SELECT migration, executed_at FROM schema_migrations ORDER BY migration ASC");
+            foreach ($rows as $r) {
+                $applied[$r['migration']] = $r['executed_at'];
+            }
+        }
+
+        echo "\nMigration Status (" . count($migrationFiles) . " file(s)):\n";
+        foreach ($migrationFiles as $name => $path) {
+            if (isset($applied[$name])) {
+                echo "  [APPLIED] {$name} ({$applied[$name]})\n";
+            } else {
+                echo "  [PENDING] {$name}\n";
+            }
+        }
+        exit(0);
+    }
+
     $existingTables = $db->fetchAll("SHOW TABLES");
     $hasTables = count($existingTables) > 0;
-
-    $isFresh = in_array('--fresh', $argv, true);
+    $appliedFreshSchema = false;
 
     if ($hasTables && !$isFresh) {
         echo "• Database already has " . count($existingTables) . " tables.\n";
-        echo "• Running schema verification & seed check...\n";
+        echo "• Running incremental migration check...\n";
     } else {
         if ($isFresh) {
             echo "• [--fresh] specified: Recreating all database tables...\n";
@@ -38,10 +175,32 @@ try {
 
         $sql = file_get_contents($schemaFile);
         $pdo->exec($sql);
+        $appliedFreshSchema = true;
         echo "• Schema applied successfully!\n";
     }
 
-    // 1. Ensure whatsapp_messages table exists
+    // Ensure schema_migrations ledger table exists
+    $pdo->exec("CREATE TABLE IF NOT EXISTS schema_migrations (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        migration VARCHAR(255) UNIQUE NOT NULL,
+        executed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+
+    $recordStmt = $pdo->prepare("INSERT INTO schema_migrations (migration) VALUES (?) ON DUPLICATE KEY UPDATE migration = migration");
+
+    // If --fresh / fresh install or --baseline, mark existing migrations as applied without re-running ALTERs
+    if ($appliedFreshSchema || $isBaseline) {
+        foreach (array_keys($migrationFiles) as $name) {
+            $recordStmt->execute([$name]);
+        }
+        if ($isBaseline) {
+            echo "• [--baseline] Marked " . count($migrationFiles) . " migration(s) as applied.\n";
+            echo "\n[\033[32mSUCCESS\033[0m] Baseline recorded successfully!\n";
+            exit(0);
+        }
+    }
+
+    // 1. Ensure baseline legacy tables exist for older installations
     $pdo->exec("CREATE TABLE IF NOT EXISTS whatsapp_messages (
         id INT AUTO_INCREMENT PRIMARY KEY,
         tenant_id INT NOT NULL,
@@ -65,9 +224,7 @@ try {
         INDEX idx_tenant_status (tenant_id, status),
         INDEX idx_pending_queue (status, attempts, created_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
-    echo "• Table whatsapp_messages verified.\n";
 
-    // 2. Ensure tenant_settings WhatsApp columns exist
     $columns = $db->fetchAll("SHOW COLUMNS FROM tenant_settings LIKE 'whatsapp_%'");
     $colNames = array_map(fn($c) => $c['Field'], $columns);
     if (!in_array('whatsapp_provider', $colNames, true)) {
@@ -79,7 +236,40 @@ try {
     if (!in_array('whatsapp_phone_number_id', $colNames, true)) {
         $pdo->exec("ALTER TABLE tenant_settings ADD COLUMN whatsapp_phone_number_id VARCHAR(100) NULL");
     }
-    echo "• Tenant settings WhatsApp columns verified.\n";
+
+    // Transition safety: if 2026_12_15_001 was already applied inline before schema_migrations existed, record it
+    if (in_array('whatsapp_waba_id', $colNames, true) && isset($migrationFiles['2026_12_15_001_whatsapp_embedded_signup.sql'])) {
+        $alreadyRecorded = (int)$db->fetchValue(
+            "SELECT COUNT(*) FROM schema_migrations WHERE migration = ?",
+            ['2026_12_15_001_whatsapp_embedded_signup.sql']
+        );
+        if ($alreadyRecorded === 0) {
+            $recordStmt->execute(['2026_12_15_001_whatsapp_embedded_signup.sql']);
+            echo "• Recorded pre-applied migration: 2026_12_15_001_whatsapp_embedded_signup.sql\n";
+        }
+    }
+
+    // 2. Run pending dated migrations in database/migrations/*.sql
+    $appliedRows = $db->fetchAll("SELECT migration FROM schema_migrations");
+    $appliedSet = array_flip(array_map(fn($r) => $r['migration'], $appliedRows));
+
+    $executedCount = 0;
+    foreach ($migrationFiles as $name => $path) {
+        if (isset($appliedSet[$name])) {
+            continue;
+        }
+
+        echo "• Applying migration: {$name}...\n";
+        $sqlContent = (string)file_get_contents($path);
+        $statements = splitSqlStatements($sqlContent);
+        foreach ($statements as $stmtSql) {
+            $pdo->exec($stmtSql);
+        }
+        $recordStmt->execute([$name]);
+        $executedCount++;
+        echo "  ✓ Applied {$name} (" . count($statements) . " statement(s))\n";
+    }
+    echo "• Dated SQL migrations checked ({$executedCount} newly applied).\n";
 
     // 3. Ensure subscription_plans table exists & default plans are seeded
     $pdo->exec("CREATE TABLE IF NOT EXISTS subscription_plans (

@@ -8,6 +8,7 @@ use App\Core\Auth;
 use App\Core\Request;
 use App\Core\Response;
 use App\Core\View;
+use App\Services\MetaEmbeddedSignupService;
 
 final class SettingsController
 {
@@ -38,9 +39,12 @@ final class SettingsController
         $staffRes = ApiClient::get('/api/staff');
         $staff = $staffRes['data'] ?? [];
 
+        $metaConfig = $data['meta_embedded_signup'] ?? (new MetaEmbeddedSignupService())->getPublicConfig();
+
         View::render('settings/index', [
             'tenant' => $tenant,
             'settings' => $settings,
+            'metaConfig' => $metaConfig,
             'charges' => $charges,
             'products' => $products,
             'routes' => $routes,
@@ -225,11 +229,22 @@ final class SettingsController
         $apiToken = trim((string)$request->post('whatsapp_api_token', ''));
         $phoneId = trim((string)$request->post('whatsapp_phone_number_id', ''));
 
-        $res = ApiClient::post('/api/settings/whatsapp', [
+        $payload = [
             'whatsapp_provider' => $provider,
             'whatsapp_api_token' => $apiToken,
             'whatsapp_phone_number_id' => $phoneId,
-        ]);
+        ];
+        if ($request->has('whatsapp_template_name')) {
+            $payload['whatsapp_template_name'] = trim((string)$request->post('whatsapp_template_name', ''));
+        }
+        if ($request->has('whatsapp_template_lang')) {
+            $payload['whatsapp_template_lang'] = trim((string)$request->post('whatsapp_template_lang', 'en'));
+        }
+        if ($request->has('whatsapp_template_header_type')) {
+            $payload['whatsapp_template_header_type'] = trim((string)$request->post('whatsapp_template_header_type', 'document'));
+        }
+
+        $res = ApiClient::post('/api/settings/whatsapp', $payload);
 
         if ($res['success']) {
             Auth::flash('success', 'WhatsApp gateway settings saved successfully.');
@@ -237,7 +252,74 @@ final class SettingsController
             Auth::flash('error', $res['error'] ?? 'Failed to update WhatsApp settings.');
         }
 
-        Response::redirect(url('/settings'));
+        Response::redirect(url('/settings#whatsapp-section'));
+    }
+
+    public function metaConnect(Request $request): void
+    {
+        Auth::requireTenantAdmin();
+        $res = ApiClient::post('/api/settings/whatsapp/meta-connect', $request->all());
+        Response::json($res, !empty($res['success']) ? 200 : 422);
+    }
+
+    public function metaSync(Request $request): void
+    {
+        Auth::requireTenantAdmin();
+        $res = ApiClient::post('/api/settings/whatsapp/meta-sync');
+        if ($request->isAjax() || str_contains((string)($request->getHeader('accept') ?? ''), 'application/json')) {
+            Response::json($res, !empty($res['success']) ? 200 : 422);
+        }
+        if (!empty($res['success'])) {
+            Auth::flash('success', $res['message'] ?? 'WhatsApp status refreshed.');
+        } else {
+            Auth::flash('error', $res['error'] ?? 'Failed to refresh WhatsApp status.');
+        }
+        Response::redirect(url('/settings#whatsapp-section'));
+    }
+
+    public function metaTemplate(Request $request): void
+    {
+        Auth::requireTenantAdmin();
+        $res = ApiClient::post('/api/settings/whatsapp/meta-template', $request->all());
+        if ($request->isAjax() || str_contains((string)($request->getHeader('accept') ?? ''), 'application/json')) {
+            Response::json($res, !empty($res['success']) ? 200 : 422);
+        }
+        if (!empty($res['success'])) {
+            Auth::flash('success', $res['message'] ?? 'Utility template synced with Meta.');
+        } else {
+            Auth::flash('error', $res['error'] ?? 'Failed to sync utility template.');
+        }
+        Response::redirect(url('/settings#whatsapp-section'));
+    }
+
+    public function metaDisconnect(Request $request): void
+    {
+        Auth::requireTenantAdmin();
+        $res = ApiClient::post('/api/settings/whatsapp/meta-disconnect');
+        if ($request->isAjax() || str_contains((string)($request->getHeader('accept') ?? ''), 'application/json')) {
+            Response::json($res, !empty($res['success']) ? 200 : 422);
+        }
+        if (!empty($res['success'])) {
+            Auth::flash('success', $res['message'] ?? 'WhatsApp Business Account disconnected.');
+        } else {
+            Auth::flash('error', $res['error'] ?? 'Failed to disconnect WhatsApp Business Account.');
+        }
+        Response::redirect(url('/settings#whatsapp-section'));
+    }
+
+    public function testWhatsApp(Request $request): void
+    {
+        Auth::requireTenantAdmin();
+        $res = ApiClient::post('/api/settings/whatsapp/test', $request->all());
+        if ($request->isAjax() || str_contains((string)($request->getHeader('accept') ?? ''), 'application/json')) {
+            Response::json($res, !empty($res['success']) ? 200 : 422);
+        }
+        if (!empty($res['success'])) {
+            Auth::flash('success', $res['message'] ?? 'Test message sent.');
+        } else {
+            Auth::flash('error', $res['error'] ?? 'Failed to send test message.');
+        }
+        Response::redirect(url('/settings#whatsapp-section'));
     }
 
     public function addCharge(Request $request): void

@@ -123,15 +123,58 @@
     </div>
 
     <!-- Section 2a: WhatsApp Gateway & Meta Cloud API Configuration -->
-    <div class="bg-white rounded-3xl border border-slate-200 p-6 md:p-8 shadow-sm">
+    <?php
+        $waProvider = $settings['whatsapp_provider'] ?? 'browser';
+        $waConnStatus = $settings['whatsapp_connection_status'] ?? 'disconnected';
+        $waConnType = $settings['whatsapp_connection_type'] ?? 'manual';
+        $waHasToken = !empty($settings['whatsapp_has_token']);
+        $waTokenPreview = $settings['whatsapp_token_preview'] ?? null;
+        $waQuality = strtoupper((string)($settings['whatsapp_quality_rating'] ?? ''));
+        $waTemplateName = $settings['whatsapp_template_name'] ?? '';
+        $waTemplateLang = $settings['whatsapp_template_lang'] ?? 'en';
+        $waTemplateStatus = strtoupper((string)($settings['whatsapp_template_status'] ?? ''));
+        $waTemplateHeader = $settings['whatsapp_template_header_type'] ?? 'document';
+        $metaEnabled = !empty($metaConfig['enabled']);
+        $isConnected = ($waConnStatus === 'connected' && !empty($settings['whatsapp_phone_number_id']) && $waHasToken);
+
+        $waUiConfig = [
+            'provider' => $waProvider,
+            'isConnected' => $isConnected,
+            'connectionStatus' => $waConnStatus,
+            'connectionType' => $waConnType,
+            'metaEnabled' => $metaEnabled,
+            'appId' => $metaConfig['app_id'] ?? '',
+            'configId' => $metaConfig['config_id'] ?? '',
+            'graphVersion' => $metaConfig['graph_version'] ?? 'v21.0',
+            'csrfToken' => \App\Core\Auth::csrfToken(),
+            'testPhone' => $tenant['phone'] ?? '',
+            'urls' => [
+                'connect' => url('/settings/whatsapp/meta-connect'),
+                'sync' => url('/settings/whatsapp/meta-sync'),
+                'template' => url('/settings/whatsapp/meta-template'),
+                'disconnect' => url('/settings/whatsapp/meta-disconnect'),
+                'test' => url('/settings/whatsapp/test'),
+            ],
+        ];
+    ?>
+    <div id="whatsapp-section" class="bg-white rounded-3xl border border-slate-200 p-6 md:p-8 shadow-sm" x-data="whatsappGatewayApp(<?= htmlspecialchars(json_encode($waUiConfig), ENT_QUOTES, 'UTF-8') ?>)">
         <h2 class="text-lg font-black text-slate-900 mb-1 flex items-center gap-2">
             <span>📱 WhatsApp Gateway & Document Delivery</span>
         </h2>
         <p class="text-xs text-slate-500 mb-6">
-            Configure how customer invoices are delivered via WhatsApp. Use Meta WhatsApp Cloud API to send bills directly as PDF document attachments with captions.
+            Connect your dairy's WhatsApp Business Account via Meta Embedded Signup (self-serve Tech Provider flow, zero DoodhBee conversation markup) to send automated monthly milk bills and PDFs.
         </p>
 
-        <form method="POST" action="<?= url('/settings/whatsapp') ?>" class="space-y-4" x-data="{ provider: '<?= e($settings['whatsapp_provider'] ?? 'browser') ?>' }">
+        <!-- Inline Feedback Banner for JS Actions -->
+        <template x-if="statusMessage">
+            <div class="mb-4 p-3.5 rounded-2xl border text-xs font-bold flex items-center justify-between gap-3"
+                 :class="statusError ? 'bg-rose-50 border-rose-200 text-rose-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'">
+                <span x-text="statusMessage"></span>
+                <button type="button" @click="statusMessage = ''" class="font-black px-1.5">✕</button>
+            </div>
+        </template>
+
+        <form method="POST" action="<?= url('/settings/whatsapp') ?>" class="space-y-5">
             <?= \App\Core\Auth::csrfField() ?>
 
             <!-- Provider Selection -->
@@ -141,12 +184,12 @@
                     <label class="p-4 rounded-2xl border cursor-pointer transition flex items-start gap-3" :class="provider === 'meta_cloud' ? 'border-emerald-500 bg-emerald-50/50 ring-2 ring-emerald-500/20' : 'border-slate-200 hover:bg-slate-50'">
                         <input type="radio" name="whatsapp_provider" value="meta_cloud" x-model="provider" class="mt-1 text-emerald-600 focus:ring-emerald-500">
                         <div>
-                            <div class="text-sm font-black text-slate-900 flex items-center gap-1.5">
+                            <div class="text-sm font-black text-slate-900 flex items-center gap-1.5 flex-wrap">
                                 <span>📄 Meta Cloud API (Graph API)</span>
-                                <span class="text-[10px] uppercase font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">PDF Attachment</span>
+                                <span class="text-[10px] uppercase font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">Automated PDF & Templates</span>
                             </div>
                             <div class="text-xs text-slate-500 mt-1">
-                                Automatically sends the full invoice PDF as a document attachment directly to customer's WhatsApp chat with instant delivery.
+                                Connects your own WhatsApp Business Account directly to Meta Cloud API for instant & bulk bill delivery.
                             </div>
                         </div>
                     </label>
@@ -165,19 +208,165 @@
                 </div>
             </div>
 
-            <!-- Meta Cloud API Fields (shown when meta_cloud selected) -->
-            <div x-show="provider === 'meta_cloud'" x-cloak class="space-y-4 pt-2 border-t border-slate-100">
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                        <label class="block text-xs font-black uppercase text-slate-700 mb-1">WhatsApp Phone Number ID *</label>
-                        <input type="text" name="whatsapp_phone_number_id" value="<?= e($settings['whatsapp_phone_number_id'] ?? '') ?>" placeholder="e.g. 104928374928374" class="w-full text-sm font-mono px-3.5 py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500">
-                        <p class="text-[11px] text-slate-400 mt-1">Found in your Meta App Dashboard under WhatsApp > API Setup.</p>
-                    </div>
+            <!-- Meta Cloud API Section -->
+            <div x-show="provider === 'meta_cloud'" x-cloak class="space-y-4 pt-3 border-t border-slate-100">
+                <?php if ($isConnected): ?>
+                    <!-- Connected WABA Card -->
+                    <div class="p-5 rounded-2xl border border-emerald-200 bg-emerald-50/60 space-y-4">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div>
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-black bg-emerald-600 text-white">
+                                        <span>✓ Connected</span>
+                                    </span>
+                                    <span class="text-xs font-bold text-emerald-900">
+                                        <?= $waConnType === 'embedded_signup' ? 'Meta Embedded Signup (Self-Serve WABA)' : 'Manual Cloud API Setup' ?>
+                                    </span>
+                                    <?php if ($waQuality !== ''): ?>
+                                        <?php
+                                            $qBadge = match ($waQuality) {
+                                                'GREEN' => 'bg-emerald-100 text-emerald-800 border-emerald-300',
+                                                'YELLOW' => 'bg-amber-100 text-amber-800 border-amber-300',
+                                                'RED' => 'bg-rose-100 text-rose-800 border-rose-300',
+                                                default => 'bg-slate-100 text-slate-700 border-slate-300',
+                                            };
+                                        ?>
+                                        <span class="text-[10px] font-black uppercase px-2 py-0.5 rounded-full border <?= $qBadge ?>">
+                                            Quality: <?= e($waQuality) ?>
+                                        </span>
+                                    <?php endif; ?>
+                                </div>
+                                <div class="text-base font-black text-slate-900 mt-2">
+                                    <?= e($settings['whatsapp_verified_name'] ?? ($tenant['business_name'] ?? 'Connected Dairy')) ?>
+                                    <?php if (!empty($settings['whatsapp_display_phone'])): ?>
+                                        <span class="text-sm font-mono text-emerald-800 ml-1">• <?= e($settings['whatsapp_display_phone']) ?></span>
+                                    <?php endif; ?>
+                                </div>
+                                <div class="text-[11px] text-slate-600 mt-1 flex flex-wrap gap-x-4 gap-y-1 font-mono">
+                                    <?php if (!empty($settings['whatsapp_waba_id'])): ?>
+                                        <span>WABA ID: <strong><?= e($settings['whatsapp_waba_id']) ?></strong></span>
+                                    <?php endif; ?>
+                                    <span>Phone ID: <strong><?= e($settings['whatsapp_phone_number_id'] ?? '') ?></strong></span>
+                                    <?php if ($waTemplateName !== ''): ?>
+                                        <span>
+                                            Template: <strong><?= e($waTemplateName) ?></strong>
+                                            <?php if ($waTemplateStatus !== ''): ?>
+                                                (<?= e($waTemplateStatus) ?>)
+                                            <?php endif; ?>
+                                        </span>
+                                    <?php endif; ?>
+                                </div>
+                            </div>
 
-                    <div>
-                        <label class="block text-xs font-black uppercase text-slate-700 mb-1">Meta WhatsApp API Token (System User Token) *</label>
-                        <input type="password" name="whatsapp_api_token" value="<?= e($settings['whatsapp_api_token'] ?? '') ?>" placeholder="EAAG..." class="w-full text-sm font-mono px-3.5 py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500">
-                        <p class="text-[11px] text-slate-400 mt-1">Permanent access token generated in Meta Business Manager.</p>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <button type="button" @click="syncStatus()" :disabled="busy"
+                                        class="px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold transition disabled:opacity-50">
+                                    <span x-show="!busyAction || busyAction !== 'sync'">🔄 Refresh Status</span>
+                                    <span x-show="busyAction === 'sync'">Syncing...</span>
+                                </button>
+                                <?php if (!empty($settings['whatsapp_waba_id'])): ?>
+                                    <button type="button" @click="syncTemplate()" :disabled="busy"
+                                            class="px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-800 text-xs font-bold transition disabled:opacity-50">
+                                        <span x-show="!busyAction || busyAction !== 'template'">🧩 Sync Utility Template</span>
+                                        <span x-show="busyAction === 'template'">Syncing...</span>
+                                    </button>
+                                <?php endif; ?>
+                                <button type="button" @click="disconnectAccount()" :disabled="busy"
+                                        class="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold transition disabled:opacity-50">
+                                    Disconnect
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Send Test Message Bar -->
+                        <div class="pt-3 border-t border-emerald-200/70 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                            <input type="tel" x-model="testPhone" placeholder="Enter WhatsApp number (e.g. 9876543210)"
+                                   class="flex-1 text-xs font-mono px-3 py-2 bg-white border border-emerald-300 rounded-xl focus:ring-2 focus:ring-emerald-500">
+                            <button type="button" @click="sendTest(false)" :disabled="busy"
+                                    class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black transition disabled:opacity-50">
+                                <span x-show="busyAction !== 'test'">📨 Send Test Message</span>
+                                <span x-show="busyAction === 'test'">Sending...</span>
+                            </button>
+                        </div>
+                    </div>
+                <?php else: ?>
+                    <!-- Disconnected Embedded Signup Card -->
+                    <div class="p-5 rounded-2xl border border-slate-200 bg-slate-50 space-y-3">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                            <div>
+                                <div class="text-sm font-black text-slate-900">Connect Your WhatsApp Business Account</div>
+                                <p class="text-xs text-slate-600 mt-1">
+                                    Sign in with Facebook, pick or create your WhatsApp Business Account &amp; phone number, and verify via OTP.
+                                    Your dairy owns its WABA and pays Meta conversation fees directly (zero fee from DoodhBee).
+                                </p>
+                            </div>
+                            <?php if ($metaEnabled): ?>
+                                <button type="button" @click="launchEmbeddedSignup()" :disabled="busy"
+                                        class="shrink-0 px-5 py-3 rounded-xl bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs font-black shadow-md transition flex items-center justify-center gap-2 disabled:opacity-50">
+                                    <span x-show="busyAction !== 'connect'">🔗 Connect WhatsApp Business Account</span>
+                                    <span x-show="busyAction === 'connect'">Connecting with Meta...</span>
+                                </button>
+                            <?php endif; ?>
+                        </div>
+
+                        <?php if (!$metaEnabled): ?>
+                            <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold">
+                                Meta App is not yet configured by platform admin (<code>META_APP_ID</code>, <code>META_APP_SECRET</code>, <code>META_EMBEDDED_SIGNUP_CONFIG_ID</code>). You can still paste Manual Credentials below.
+                            </div>
+                        <?php endif; ?>
+                    </div>
+                <?php endif; ?>
+
+                <!-- Collapsible Manual Credentials & Template Settings (Advanced) -->
+                <div class="border border-slate-200 rounded-2xl overflow-hidden">
+                    <button type="button" @click="showAdvanced = !showAdvanced"
+                            class="w-full px-4 py-3 bg-slate-50 hover:bg-slate-100 flex items-center justify-between text-xs font-black text-slate-700 transition">
+                        <span>⚙️ Manual Credentials &amp; Utility Template Settings (Advanced)</span>
+                        <span x-text="showAdvanced ? '▲ Hide' : '▼ Show'"></span>
+                    </button>
+
+                    <div x-show="showAdvanced" x-cloak class="p-4 space-y-4 bg-white border-t border-slate-200">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-xs font-black uppercase text-slate-700 mb-1">WhatsApp Phone Number ID</label>
+                                <input type="text" name="whatsapp_phone_number_id" value="<?= e($settings['whatsapp_phone_number_id'] ?? '') ?>" placeholder="e.g. 104928374928374" class="w-full text-sm font-mono px-3.5 py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500">
+                                <p class="text-[11px] text-slate-400 mt-1">Auto-filled by Embedded Signup, or copy from Meta App Dashboard.</p>
+                            </div>
+
+                            <div>
+                                <label class="block text-xs font-black uppercase text-slate-700 mb-1">Meta WhatsApp API Token</label>
+                                <input type="password" name="whatsapp_api_token" value="" autocomplete="new-password"
+                                       placeholder="<?= $waHasToken ? 'Saved (' . e($waTokenPreview ?? '••••••••') . ') — leave blank to keep' : 'EAAG...' ?>"
+                                       class="w-full text-sm font-mono px-3.5 py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500">
+                                <p class="text-[11px] text-slate-400 mt-1">
+                                    <?php if ($waHasToken): ?>
+                                        Token stored encrypted at rest (<code><?= e($waTokenPreview ?? '••••••••') ?></code>). Leave blank to keep existing token.
+                                    <?php else: ?>
+                                        Encrypted with AES-256-GCM when saved.
+                                    <?php endif; ?>
+                                </p>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-slate-100">
+                            <div>
+                                <label class="block text-xs font-black uppercase text-slate-700 mb-1">Invoice Utility Template Name</label>
+                                <input type="text" name="whatsapp_template_name" value="<?= e($waTemplateName) ?>" placeholder="doodhbee_monthly_bill" class="w-full text-sm font-mono px-3.5 py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500">
+                                <p class="text-[11px] text-slate-400 mt-1">Required for business-initiated bills outside the 24h window.</p>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-black uppercase text-slate-700 mb-1">Template Language</label>
+                                <input type="text" name="whatsapp_template_lang" value="<?= e($waTemplateLang) ?>" placeholder="en" class="w-full text-sm font-mono px-3.5 py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-black uppercase text-slate-700 mb-1">Template Header Type</label>
+                                <select name="whatsapp_template_header_type" class="w-full text-sm font-semibold px-3.5 py-2.5 border border-slate-300 rounded-xl bg-white focus:ring-2 focus:ring-emerald-500">
+                                    <option value="document" <?= $waTemplateHeader === 'document' ? 'selected' : '' ?>>PDF Document Header</option>
+                                    <option value="text" <?= $waTemplateHeader === 'text' ? 'selected' : '' ?>>Text Header + PDF Link</option>
+                                    <option value="none" <?= $waTemplateHeader === 'none' ? 'selected' : '' ?>>No Header (Body Only)</option>
+                                </select>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -189,6 +378,269 @@
             </div>
         </form>
     </div>
+
+    <script>
+    function whatsappGatewayApp(cfg) {
+        return {
+            provider: cfg.provider || 'browser',
+            isConnected: !!cfg.isConnected,
+            metaEnabled: !!cfg.metaEnabled,
+            showAdvanced: false,
+            busy: false,
+            busyAction: '',
+            statusMessage: '',
+            statusError: false,
+            testPhone: cfg.testPhone || '',
+            sdkLoaded: false,
+
+            setStatus(msg, isError = false) {
+                this.statusMessage = msg;
+                this.statusError = isError;
+            },
+
+            async postJson(url, payload = {}) {
+                const res = await fetch(url, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'X-CSRF-Token': cfg.csrfToken,
+                    },
+                    body: JSON.stringify(Object.assign({ csrf_token: cfg.csrfToken }, payload)),
+                });
+                const json = await res.json().catch(() => ({}));
+                if (!res.ok || !json.success) {
+                    throw new Error(json.error || json.message || 'Request failed');
+                }
+                return json;
+            },
+
+            loadFacebookSdk() {
+                if (this.sdkLoaded && window.FB) {
+                    return Promise.resolve();
+                }
+                return new Promise((resolve, reject) => {
+                    window.fbAsyncInit = () => {
+                        window.FB.init({
+                            appId: cfg.appId,
+                            autoLogAppEvents: true,
+                            xfbml: false,
+                            version: cfg.graphVersion || 'v21.0',
+                        });
+                        this.sdkLoaded = true;
+                        resolve();
+                    };
+                    if (document.getElementById('facebook-jssdk')) {
+                        if (window.FB) {
+                            window.fbAsyncInit();
+                        }
+                        return;
+                    }
+                    const js = document.createElement('script');
+                    js.id = 'facebook-jssdk';
+                    js.src = 'https://connect.facebook.net/en_US/sdk.js';
+                    js.async = true;
+                    js.defer = true;
+                    js.onerror = () => reject(new Error('Failed to load Meta Facebook SDK. Please check network/ad-blocker settings.'));
+                    document.head.appendChild(js);
+                });
+            },
+
+            async launchEmbeddedSignup() {
+                if (!this.metaEnabled || !cfg.appId || !cfg.configId) {
+                    this.setStatus('Meta App credentials are not configured yet.', true);
+                    return;
+                }
+
+                this.busy = true;
+                this.busyAction = 'connect';
+                this.setStatus('');
+
+                let oauthCode = null;
+                let signupSession = null;
+                let submitted = false;
+                let messageListener = null;
+
+                const cleanup = () => {
+                    if (messageListener) {
+                        window.removeEventListener('message', messageListener);
+                        messageListener = null;
+                    }
+                };
+
+                const trySubmit = async () => {
+                    if (submitted || !oauthCode || !signupSession) {
+                        return;
+                    }
+                    submitted = true;
+                    cleanup();
+                    try {
+                        const res = await this.postJson(cfg.urls.connect, {
+                            code: oauthCode,
+                            waba_id: signupSession.waba_id || '',
+                            phone_number_id: signupSession.phone_number_id || '',
+                            business_id: signupSession.business_id || '',
+                        });
+                        this.setStatus(res.message || 'WhatsApp Business Account connected! Reloading...', false);
+                        setTimeout(() => window.location.reload(), 900);
+                    } catch (err) {
+                        this.busy = false;
+                        this.busyAction = '';
+                        this.setStatus(err.message || 'Failed to complete WhatsApp Embedded Signup.', true);
+                    }
+                };
+
+                messageListener = (event) => {
+                    if (event.origin !== 'https://www.facebook.com' && event.origin !== 'https://web.facebook.com') {
+                        return;
+                    }
+                    let data = event.data;
+                    if (typeof data === 'string') {
+                        try {
+                            data = JSON.parse(data);
+                        } catch (e) {
+                            return;
+                        }
+                    }
+                    if (!data || data.type !== 'WA_EMBEDDED_SIGNUP') {
+                        return;
+                    }
+
+                    if (data.event === 'FINISH' || data.event === 'FINISH_ONLY_WABA' || data.event === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING') {
+                        signupSession = data.data || {};
+                        trySubmit();
+                    } else if (data.event === 'CANCEL') {
+                        cleanup();
+                        this.busy = false;
+                        this.busyAction = '';
+                        const step = data.data && data.data.current_step ? ' at ' + data.data.current_step : '';
+                        this.setStatus('Embedded Signup cancelled' + step + '.', true);
+                    } else if (data.event === 'ERROR') {
+                        cleanup();
+                        this.busy = false;
+                        this.busyAction = '';
+                        this.setStatus((data.data && data.data.error_message) || 'Meta Embedded Signup reported an error.', true);
+                    }
+                };
+
+                window.addEventListener('message', messageListener);
+
+                try {
+                    await this.loadFacebookSdk();
+                } catch (err) {
+                    cleanup();
+                    this.busy = false;
+                    this.busyAction = '';
+                    this.setStatus(err.message, true);
+                    return;
+                }
+
+                window.FB.login((response) => {
+                    if (response && response.authResponse && response.authResponse.code) {
+                        oauthCode = response.authResponse.code;
+                        trySubmit();
+                        setTimeout(() => {
+                            if (!submitted) {
+                                cleanup();
+                                this.busy = false;
+                                this.busyAction = '';
+                                this.setStatus('Received Meta authorization, but WhatsApp account selection details did not arrive. Please retry or check popup blocker.', true);
+                            }
+                        }, 6000);
+                    } else {
+                        cleanup();
+                        this.busy = false;
+                        this.busyAction = '';
+                        this.setStatus('Facebook login was cancelled or did not return an authorization code.', true);
+                    }
+                }, {
+                    config_id: cfg.configId,
+                    response_type: 'code',
+                    override_default_response_type: true,
+                    extras: {
+                        setup: {},
+                        featureType: '',
+                        sessionInfoVersion: '3',
+                    },
+                });
+            },
+
+            async syncStatus() {
+                this.busy = true;
+                this.busyAction = 'sync';
+                this.setStatus('');
+                try {
+                    const res = await this.postJson(cfg.urls.sync);
+                    this.setStatus(res.message || 'Status refreshed! Reloading...', false);
+                    setTimeout(() => window.location.reload(), 700);
+                } catch (err) {
+                    this.setStatus(err.message, true);
+                } finally {
+                    this.busy = false;
+                    this.busyAction = '';
+                }
+            },
+
+            async syncTemplate() {
+                this.busy = true;
+                this.busyAction = 'template';
+                this.setStatus('');
+                try {
+                    const res = await this.postJson(cfg.urls.template);
+                    this.setStatus(res.message || 'Utility template synced! Reloading...', false);
+                    setTimeout(() => window.location.reload(), 900);
+                } catch (err) {
+                    this.setStatus(err.message, true);
+                } finally {
+                    this.busy = false;
+                    this.busyAction = '';
+                }
+            },
+
+            async disconnectAccount() {
+                if (!confirm('Disconnect your WhatsApp Business Account from DoodhBee? Sending will revert to Browser Click-to-Chat.')) {
+                    return;
+                }
+                this.busy = true;
+                this.busyAction = 'disconnect';
+                this.setStatus('');
+                try {
+                    const res = await this.postJson(cfg.urls.disconnect);
+                    this.setStatus(res.message || 'Disconnected! Reloading...', false);
+                    setTimeout(() => window.location.reload(), 700);
+                } catch (err) {
+                    this.setStatus(err.message, true);
+                } finally {
+                    this.busy = false;
+                    this.busyAction = '';
+                }
+            },
+
+            async sendTest(useTemplate = false) {
+                if (!this.testPhone.trim()) {
+                    this.setStatus('Please enter a recipient phone number to send a test message.', true);
+                    return;
+                }
+                this.busy = true;
+                this.busyAction = 'test';
+                this.setStatus('');
+                try {
+                    const res = await this.postJson(cfg.urls.test, {
+                        phone: this.testPhone.trim(),
+                        use_template: useTemplate,
+                    });
+                    this.setStatus((res.message || 'Test message sent!') + (res.data && res.data.message_id ? ' (ID: ' + res.data.message_id + ')' : ''), false);
+                } catch (err) {
+                    this.setStatus(err.message, true);
+                } finally {
+                    this.busy = false;
+                    this.busyAction = '';
+                }
+            },
+        };
+    }
+    </script>
 
     <!-- Section 2b: Dairy Product Catalog & Default Pricing (Approach A: Multi-Product Support) -->
     <div class="bg-white rounded-3xl border border-slate-200 p-6 md:p-8 shadow-sm space-y-6">

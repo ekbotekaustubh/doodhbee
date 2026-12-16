@@ -3,6 +3,7 @@
 
 SET FOREIGN_KEY_CHECKS = 0;
 
+DROP TABLE IF EXISTS schema_migrations;
 DROP TABLE IF EXISTS api_tokens;
 DROP TABLE IF EXISTS payments;
 DROP TABLE IF EXISTS invoices;
@@ -71,9 +72,24 @@ CREATE TABLE tenant_settings (
     whatsapp_provider VARCHAR(50) DEFAULT 'browser',
     whatsapp_api_token TEXT NULL,
     whatsapp_phone_number_id VARCHAR(100) NULL,
+    whatsapp_waba_id VARCHAR(100) NULL,
+    whatsapp_meta_business_id VARCHAR(100) NULL,
+    whatsapp_display_phone VARCHAR(30) NULL,
+    whatsapp_verified_name VARCHAR(150) NULL,
+    whatsapp_quality_rating VARCHAR(20) NULL,
+    whatsapp_connection_type ENUM('manual', 'embedded_signup') DEFAULT 'manual',
+    whatsapp_connection_status ENUM('disconnected', 'pending', 'connected', 'error') DEFAULT 'disconnected',
+    whatsapp_connected_at DATETIME NULL,
+    whatsapp_token_encrypted TINYINT(1) DEFAULT 0,
+    whatsapp_template_name VARCHAR(100) NULL,
+    whatsapp_template_lang VARCHAR(20) DEFAULT 'en',
+    whatsapp_template_status VARCHAR(30) NULL,
+    whatsapp_template_header_type VARCHAR(20) DEFAULT 'document',
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE,
-    UNIQUE KEY uq_tenant_setting (tenant_id)
+    UNIQUE KEY uq_tenant_setting (tenant_id),
+    INDEX idx_ts_whatsapp_phone (whatsapp_phone_number_id),
+    INDEX idx_ts_whatsapp_waba (whatsapp_waba_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 5. Milkman Custom Additional Charges
@@ -401,12 +417,22 @@ CREATE TABLE IF NOT EXISTS whatsapp_messages (
     provider VARCHAR(50) DEFAULT 'browser',
     provider_message_id VARCHAR(100) NULL,
     sent_at DATETIME NULL,
+    delivered_at DATETIME NULL,
+    read_at DATETIME NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE,
     FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE CASCADE,
     FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE,
     INDEX idx_tenant_status (tenant_id, status),
-    INDEX idx_pending_queue (status, attempts, created_at)
+    INDEX idx_pending_queue (status, attempts, created_at),
+    INDEX idx_provider_message_id (provider_message_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 14. Applied Database Migrations Ledger
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    migration VARCHAR(255) UNIQUE NOT NULL,
+    executed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

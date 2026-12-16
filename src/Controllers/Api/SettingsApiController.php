@@ -5,14 +5,26 @@ namespace App\Controllers\Api;
 
 use App\Core\Auth;
 use App\Core\Request;
+use App\Services\MetaEmbeddedSignupService;
 
 final class SettingsApiController extends ApiBaseController
 {
+    private ?MetaEmbeddedSignupService $metaSignupService = null;
+
     public function __construct()
     {
         parent::__construct();
         Auth::requireApiTenantAdmin();
     }
+
+    private function metaSignupService(): MetaEmbeddedSignupService
+    {
+        if ($this->metaSignupService === null) {
+            $this->metaSignupService = new MetaEmbeddedSignupService($this->db);
+        }
+        return $this->metaSignupService;
+    }
+
     public function getSettings(Request $request): void
     {
         $tenantId = $this->tenantId();
@@ -24,10 +36,31 @@ final class SettingsApiController extends ApiBaseController
 
         $settings = $this->db->fetchOne(
             "SELECT tax_enabled, tax_label, tax_percentage, tax_number, upi_id, upi_qr_path, invoice_footer_note,
-                    whatsapp_provider, whatsapp_api_token, whatsapp_phone_number_id
+                    whatsapp_provider, whatsapp_api_token, whatsapp_token_encrypted, whatsapp_phone_number_id,
+                    whatsapp_waba_id, whatsapp_meta_business_id, whatsapp_display_phone, whatsapp_verified_name,
+                    whatsapp_quality_rating, whatsapp_connection_type, whatsapp_connection_status, whatsapp_connected_at,
+                    whatsapp_template_name, whatsapp_template_lang, whatsapp_template_status, whatsapp_template_header_type
              FROM tenant_settings WHERE tenant_id = ?",
             [$tenantId]
         );
+
+        if (is_array($settings)) {
+            $rawToken = (string)($settings['whatsapp_api_token'] ?? '');
+            $isEncrypted = (int)($settings['whatsapp_token_encrypted'] ?? 0);
+            $hasToken = $rawToken !== '';
+            $preview = null;
+            if ($hasToken) {
+                try {
+                    $plain = MetaEmbeddedSignupService::decryptToken($rawToken, $isEncrypted);
+                    $preview = MetaEmbeddedSignupService::maskToken($plain);
+                } catch (\Throwable $e) {
+                    $preview = '••••••••';
+                }
+            }
+            unset($settings['whatsapp_api_token']);
+            $settings['whatsapp_has_token'] = $hasToken;
+            $settings['whatsapp_token_preview'] = $preview;
+        }
 
         $charges = $this->db->fetchAll(
             "SELECT * FROM tenant_additional_charges WHERE tenant_id = ? ORDER BY id ASC",
@@ -38,6 +71,7 @@ final class SettingsApiController extends ApiBaseController
             'profile' => $tenant,
             'settings' => $settings,
             'charges' => $charges,
+            'meta_embedded_signup' => $this->metaSignupService()->getPublicConfig(),
         ]);
     }
 
@@ -180,28 +214,200 @@ final class SettingsApiController extends ApiBaseController
         $provider = trim((string)$request->input('whatsapp_provider', 'browser'));
         $apiToken = trim((string)$request->input('whatsapp_api_token', ''));
         $phoneId = trim((string)$request->input('whatsapp_phone_number_id', ''));
+        $clearToken = (bool)$request->input('clear_token', false);
 
         if (!in_array($provider, ['browser', 'meta_cloud', 'custom_webhook'], true)) {
             $provider = 'browser';
         }
 
-        $exists = $this->db->fetchOne("SELECT id FROM tenant_settings WHERE tenant_id = ?", [$tenantId]);
-        if (!$exists) {
+        $existing = $this->db->fetchOne(
+            "SELECT id, whatsapp_api_token, whatsapp_token_encrypted, whatsapp_phone_number_id,
+                    whatsapp_connection_type, whatsapp_connection_status, whatsapp_template_name,
+                    whatsapp_template_lang, whatsapp_template_header_type
+             FROM tenant_settings WHERE tenant_id = ?",
+            [$tenantId]
+        );
+
+        $tokenToSave = $existing['whatsapp_api_token'] ?? null;
+        $tokenEncryptedFlag = (int)($existing['whatsapp_token_encrypted'] ?? 0);
+
+        if ($clearToken) {
+            $tokenToSave = null;
+            $tokenEncryptedFlag = 0;
+        } elseif ($apiToken !== '') {
+            $tokenToSave = MetaEmbeddedSignupService::encryptToken($apiToken);
+            $tokenEncryptedFlag = 1;
+        }
+
+        $phoneToSave = $phoneId !== '' ? $phoneId : null;
+        $templateName = $request->has('whatsapp_template_name')
+            ? trim((string)$request->input('whatsapp_template_name', ''))
+            : (string)($existing['whatsapp_template_name'] ?? '');
+        $templateLang = $request->has('whatsapp_template_lang')
+            ? (trim((string)$request->input('whatsapp_template_lang', 'en')) ?: 'en')
+            : ((string)($existing['whatsapp_template_lang'] ?? '') ?: 'en');
+        $headerType = $request->has('whatsapp_template_header_type')
+            ? trim((string)$request->input('whatsapp_template_header_type', 'document'))
+            : ((string)($existing['whatsapp_template_header_type'] ?? '') ?: 'document');
+        if (!in_array($headerType, ['document', 'text', 'none'], true)) {
+            $headerType = 'document';
+        }
+
+        $hasToken = !empty($tokenToSave);
+        $connType = $existing['whatsapp_connection_type'] ?? 'manual';
+        $connStatus = $existing['whatsapp_connection_status'] ?? 'disconnected';
+
+        $phoneChanged = ($phoneToSave !== ($existing['whatsapp_phone_number_id'] ?? null));
+        if ($connType !== 'embedded_signup' || $apiToken !== '' || $phoneChanged || $clearToken) {
+            if ($apiToken !== '' || $phoneChanged || $clearToken) {
+                $connType = 'manual';
+            }
+            $connStatus = ($provider === 'meta_cloud' && $phoneToSave !== null && $hasToken) ? 'connected' : 'disconnected';
+        }
+
+        if (!$existing) {
             $this->db->execute(
-                "INSERT INTO tenant_settings (tenant_id, whatsapp_provider, whatsapp_api_token, whatsapp_phone_number_id) VALUES (?, ?, ?, ?)",
-                [$tenantId, $provider, empty($apiToken) ? null : $apiToken, empty($phoneId) ? null : $phoneId]
+                "INSERT INTO tenant_settings (
+                    tenant_id, whatsapp_provider, whatsapp_api_token, whatsapp_token_encrypted,
+                    whatsapp_phone_number_id, whatsapp_connection_type, whatsapp_connection_status,
+                    whatsapp_template_name, whatsapp_template_lang, whatsapp_template_header_type
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    $tenantId,
+                    $provider,
+                    $tokenToSave,
+                    $tokenEncryptedFlag,
+                    $phoneToSave,
+                    $connType,
+                    $connStatus,
+                    $templateName !== '' ? $templateName : null,
+                    $templateLang,
+                    $headerType,
+                ]
             );
         } else {
             $this->db->execute(
-                "UPDATE tenant_settings SET whatsapp_provider = ?, whatsapp_api_token = ?, whatsapp_phone_number_id = ? WHERE tenant_id = ?",
-                [$provider, empty($apiToken) ? null : $apiToken, empty($phoneId) ? null : $phoneId, $tenantId]
+                "UPDATE tenant_settings
+                 SET whatsapp_provider = ?,
+                     whatsapp_api_token = ?,
+                     whatsapp_token_encrypted = ?,
+                     whatsapp_phone_number_id = ?,
+                     whatsapp_connection_type = ?,
+                     whatsapp_connection_status = ?,
+                     whatsapp_template_name = ?,
+                     whatsapp_template_lang = ?,
+                     whatsapp_template_header_type = ?
+                 WHERE tenant_id = ?",
+                [
+                    $provider,
+                    $tokenToSave,
+                    $tokenEncryptedFlag,
+                    $phoneToSave,
+                    $connType,
+                    $connStatus,
+                    $templateName !== '' ? $templateName : null,
+                    $templateLang,
+                    $headerType,
+                    $tenantId,
+                ]
             );
+        }
+
+        $preview = null;
+        if ($hasToken) {
+            try {
+                $preview = MetaEmbeddedSignupService::maskToken(
+                    MetaEmbeddedSignupService::decryptToken((string)$tokenToSave, $tokenEncryptedFlag)
+                );
+            } catch (\Throwable $e) {
+                $preview = '••••••••';
+            }
         }
 
         $this->jsonSuccess([
             'whatsapp_provider' => $provider,
-            'whatsapp_phone_number_id' => $phoneId,
+            'whatsapp_phone_number_id' => $phoneToSave,
+            'whatsapp_has_token' => $hasToken,
+            'whatsapp_token_preview' => $preview,
+            'whatsapp_connection_type' => $connType,
+            'whatsapp_connection_status' => $connStatus,
+            'whatsapp_template_name' => $templateName !== '' ? $templateName : null,
+            'whatsapp_template_lang' => $templateLang,
+            'whatsapp_template_header_type' => $headerType,
         ], 'WhatsApp gateway settings updated successfully.');
+    }
+
+    public function getWhatsAppMetaConfig(Request $request): void
+    {
+        $this->jsonSuccess($this->metaSignupService()->getPublicConfig());
+    }
+
+    public function connectWhatsAppMeta(Request $request): void
+    {
+        $tenantId = $this->tenantId();
+        try {
+            $result = $this->metaSignupService()->completeSignup($tenantId, $request->all());
+            $this->jsonSuccess($result, 'WhatsApp Business Account connected successfully!');
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonError($e->getMessage(), 422, 'VALIDATION_ERROR');
+        } catch (\Throwable $e) {
+            $this->jsonError($e->getMessage(), 422, 'META_EMBEDDED_SIGNUP_FAILED');
+        }
+    }
+
+    public function syncWhatsAppMeta(Request $request): void
+    {
+        $tenantId = $this->tenantId();
+        try {
+            $result = $this->metaSignupService()->syncConnectionStatus($tenantId);
+            $this->jsonSuccess($result, 'WhatsApp Business connection status refreshed.');
+        } catch (\Throwable $e) {
+            $this->jsonError($e->getMessage(), 422, 'META_SYNC_FAILED');
+        }
+    }
+
+    public function provisionWhatsAppTemplate(Request $request): void
+    {
+        $tenantId = $this->tenantId();
+        $templateName = trim((string)$request->input('template_name', '')) ?: null;
+        $lang = trim((string)$request->input('language', 'en')) ?: 'en';
+
+        try {
+            $result = $this->metaSignupService()->provisionUtilityTemplate($tenantId, $templateName, $lang);
+            $msg = !empty($result['warning'])
+                ? 'Template sync completed with warning: ' . $result['warning']
+                : 'Utility template synced with Meta (' . ($result['template_status'] ?? 'PENDING') . ').';
+            $this->jsonSuccess($result, $msg);
+        } catch (\Throwable $e) {
+            $this->jsonError($e->getMessage(), 422, 'META_TEMPLATE_FAILED');
+        }
+    }
+
+    public function disconnectWhatsAppMeta(Request $request): void
+    {
+        $tenantId = $this->tenantId();
+        try {
+            $result = $this->metaSignupService()->disconnect($tenantId);
+            $this->jsonSuccess($result, 'WhatsApp Business Account disconnected.');
+        } catch (\Throwable $e) {
+            $this->jsonError($e->getMessage(), 422, 'META_DISCONNECT_FAILED');
+        }
+    }
+
+    public function testWhatsApp(Request $request): void
+    {
+        $tenantId = $this->tenantId();
+        $phone = trim((string)$request->input('phone', ''));
+        $useTemplate = (bool)$request->input('use_template', false);
+
+        try {
+            $result = $this->metaSignupService()->sendTestMessage($tenantId, $phone, $useTemplate);
+            $this->jsonSuccess($result, 'Test WhatsApp message sent successfully!');
+        } catch (\InvalidArgumentException $e) {
+            $this->jsonError($e->getMessage(), 422, 'VALIDATION_ERROR');
+        } catch (\Throwable $e) {
+            $this->jsonError($e->getMessage(), 422, 'META_TEST_SEND_FAILED');
+        }
     }
 
     public function getCharges(Request $request): void
