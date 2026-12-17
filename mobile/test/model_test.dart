@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:doodhbee_mobile/models/delivery_item.dart';
 import 'package:doodhbee_mobile/models/customer.dart';
@@ -185,10 +186,13 @@ void main() {
   });
 
   group('AppTheme Tests', () {
-    test('AppTheme light theme initializes with Material 3', () {
+    test('AppTheme light theme initializes with Material 3 and legible white TabBar', () {
       final theme = AppTheme.lightTheme;
       expect(theme.useMaterial3, true);
       expect(theme.colorScheme.primary, AppTheme.primaryBlue);
+      expect(theme.tabBarTheme.labelColor, Colors.white);
+      expect(theme.tabBarTheme.unselectedLabelColor, Colors.white70);
+      expect(theme.tabBarTheme.indicatorColor, Colors.white);
     });
   });
 

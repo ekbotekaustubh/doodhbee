@@ -35,6 +35,12 @@ class AppTheme {
           letterSpacing: -0.3,
         ),
       ),
+      tabBarTheme: const TabBarThemeData(
+        labelColor: Colors.white,
+        unselectedLabelColor: Colors.white70,
+        indicatorColor: Colors.white,
+        dividerColor: Colors.white24,
+      ),
       cardTheme: CardThemeData(
         color: cardBg,
         elevation: 1,
