@@ -2075,6 +2075,115 @@ runApiTest("Security Hardening: Register Rate Limit, Rider Invoice Route Scope &
     }
 }, $passed, $failed);
 
+// ==========================================
+// TEST 30: Customer Delete API (Auth, Isolation, Cascade & Quota)
+// ==========================================
+runApiTest("API Customers: Delete Authorization, Tenant Isolation, Cascade & Quota Update", function() use ($db, &$tenantToken) {
+    // 1. Unauthenticated (419 CSRF without token, 401 with invalid Bearer) & Delivery Rider blocked (403)
+    $unauthNoCsrf = callApi('DELETE', '/api/customers/1', []);
+    if ($unauthNoCsrf['status'] !== 419) {
+        throw new \Exception("Expected 419 for unauthenticated DELETE /api/customers/1 without CSRF/Bearer, got {$unauthNoCsrf['status']}");
+    }
+    $unauthDel = callApi('DELETE', '/api/customers/1', [], 'invalid-bearer-token');
+    if ($unauthDel['status'] !== 401) {
+        throw new \Exception("Expected 401 for invalid-token DELETE /api/customers/1, got {$unauthDel['status']}");
+    }
+
+    $riderLogin = callApi('POST', '/api/auth/login', [
+        'login' => '9876500001',
+        'password' => 'rider123',
+        'device_name' => 'DeleteGuardTest',
+    ]);
+    $riderToken = $riderLogin['body']['data']['token'] ?? '';
+    if ($riderToken !== '') {
+        $riderDel = callApi('DELETE', '/api/customers/1', [], $riderToken);
+        if ($riderDel['status'] !== 403) {
+            throw new \Exception("Expected 403 for rider DELETE /api/customers/1, got {$riderDel['status']}");
+        }
+    }
+
+    // 2. Non-existent & Cross-tenant customer returns 404
+    $notFoundDel = callApi('DELETE', '/api/customers/9999999', [], $tenantToken);
+    if ($notFoundDel['status'] !== 404) {
+        throw new \Exception("Expected 404 for nonexistent customer delete, got {$notFoundDel['status']}");
+    }
+
+    $t2Cust = $db->fetchOne("SELECT id FROM customers WHERE tenant_id != 1 LIMIT 1");
+    if ($t2Cust) {
+        $crossDel = callApi('DELETE', '/api/customers/' . (int)$t2Cust['id'], [], $tenantToken);
+        if ($crossDel['status'] !== 404) {
+            throw new \Exception("Expected 404 for cross-tenant customer delete, got {$crossDel['status']}");
+        }
+    }
+
+    // 3. Create customer with subscription, leave, delivery, invoice & payment, then delete
+    $beforeList = callApi('GET', '/api/customers', [], $tenantToken);
+    $beforeActive = (int)($beforeList['body']['meta']['quota']['active_customers'] ?? 0);
+
+    $createRes = callApi('POST', '/api/customers', [
+        'name' => 'Delete Test Customer',
+        'phone' => '9666655443',
+        'address' => '123 Delete Lane',
+        'status' => 'active',
+        'subscriptions' => [
+            ['product_id' => 1, 'quantity' => 1.5, 'shift' => 'morning'],
+        ],
+    ], $tenantToken);
+    if ($createRes['status'] !== 201 || empty($createRes['body']['data']['id'])) {
+        throw new \Exception("Failed to create temp customer for delete test: " . json_encode($createRes));
+    }
+    $delCid = (int)$createRes['body']['data']['id'];
+
+    try {
+        callApi('POST', "/api/customers/{$delCid}/leaves", [
+            'start_date' => '2026-12-20',
+            'end_date' => '2026-12-21',
+            'reason' => 'Delete cascade test',
+        ], $tenantToken);
+        callApi('POST', '/api/deliveries/toggle', [
+            'customer_id' => $delCid,
+            'date' => '2026-12-01',
+            'shift' => 'morning',
+        ], $tenantToken);
+        $invRes = callApi('POST', '/api/invoices/generate-single', [
+            'customer_id' => $delCid,
+            'month' => 12,
+            'year' => 2026,
+        ], $tenantToken);
+        if (!empty($invRes['body']['data']['id'])) {
+            callApi('POST', '/api/payments', [
+                'customer_id' => $delCid,
+                'invoice_id' => (int)$invRes['body']['data']['id'],
+                'amount' => 10,
+                'payment_date' => '2026-12-02',
+                'payment_method' => 'cash',
+            ], $tenantToken);
+        }
+
+        $delRes = callApi('DELETE', "/api/customers/{$delCid}", [], $tenantToken);
+        if ($delRes['status'] !== 200 || empty($delRes['body']['success'])) {
+            throw new \Exception("DELETE /api/customers/{$delCid} failed: " . json_encode($delRes));
+        }
+        $afterActive = (int)($delRes['body']['meta']['quota']['active_customers'] ?? -1);
+        if ($afterActive !== $beforeActive) {
+            throw new \Exception("Expected active_customers to return to {$beforeActive}, got {$afterActive}");
+        }
+
+        $showAfter = callApi('GET', "/api/customers/{$delCid}", [], $tenantToken);
+        if ($showAfter['status'] !== 404) {
+            throw new \Exception("Expected 404 after deleting customer, got {$showAfter['status']}");
+        }
+        $remDeliveries = (int)$db->fetchValue("SELECT COUNT(*) FROM daily_deliveries WHERE customer_id = ?", [$delCid]);
+        $remInvoices = (int)$db->fetchValue("SELECT COUNT(*) FROM invoices WHERE customer_id = ?", [$delCid]);
+        $remPayments = (int)$db->fetchValue("SELECT COUNT(*) FROM payments WHERE customer_id = ?", [$delCid]);
+        if ($remDeliveries !== 0 || $remInvoices !== 0 || $remPayments !== 0) {
+            throw new \Exception("Expected cascaded deletion of child records, found d={$remDeliveries}, i={$remInvoices}, p={$remPayments}");
+        }
+    } finally {
+        $db->execute("DELETE FROM customers WHERE id = ?", [$delCid]);
+    }
+}, $passed, $failed);
+
 // Clean up test customer and test product
 if ($newCustomerId > 0) {
     $db->execute("DELETE FROM customers WHERE id = ?", [$newCustomerId]);

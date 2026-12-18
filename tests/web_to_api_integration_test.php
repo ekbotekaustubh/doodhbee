@@ -436,6 +436,14 @@ runWebTest("CustomerController: Create, Edit, Update, Leaves, CSV Import, Milk C
         @unlink($tmpCsv);
         $_FILES = [];
         $db->execute("DELETE FROM customers WHERE tenant_id = 1 AND phone = ?", [$csvImportPhone]);
+
+        // Delete existing customer via Web controller (with cascading records) + non-existent customer error path
+        $expectRedirect(fn() => $ctrl->delete(new Request(), ['id' => 9999999]), 'delete missing customer');
+        $expectRedirect(fn() => $ctrl->delete(new Request(), ['id' => $cid]), 'delete existing customer');
+        $deletedCheck = $db->fetchOne("SELECT id FROM customers WHERE id = ?", [$cid]);
+        if ($deletedCheck) {
+            throw new \Exception("CustomerController::delete did not remove customer #{$cid}");
+        }
     } finally {
         $db->execute("DELETE FROM payments WHERE customer_id = ?", [$cid]);
         $db->execute("DELETE FROM invoices WHERE customer_id = ?", [$cid]);

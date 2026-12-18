@@ -464,6 +464,37 @@ final class CustomerApiController extends ApiBaseController
         $this->jsonSuccess($customer, "Customer status updated to {$newStatus}");
     }
 
+    public function destroy(Request $request, array $params): void
+    {
+        Auth::requireApiTenantAdmin();
+        $tenantId = $this->tenantId();
+        $id = (int)($params['id'] ?? 0);
+
+        $customer = $this->db->fetchOne(
+            "SELECT id, name FROM customers WHERE id = ? AND tenant_id = ?",
+            [$id, $tenantId]
+        );
+
+        if (!$customer) {
+            $this->jsonError('Customer not found.', 404, 'NOT_FOUND');
+        }
+
+        // Foreign keys on customer_subscriptions, customer_leaves, daily_deliveries,
+        // invoices, payments, and whatsapp_messages cascade on delete.
+        $this->db->execute(
+            "DELETE FROM customers WHERE id = ? AND tenant_id = ?",
+            [$id, $tenantId]
+        );
+
+        $quota = $this->quotaService->getTenantQuota($tenantId);
+        $this->jsonSuccess(
+            ['id' => $id, 'name' => $customer['name']],
+            "Customer '{$customer['name']}' deleted successfully",
+            200,
+            ['quota' => $quota]
+        );
+    }
+
     public function routes(Request $request): void
     {
         $tenantId = $this->tenantId();

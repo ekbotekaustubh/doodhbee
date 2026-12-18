@@ -344,5 +344,23 @@ foreach ($products as $p) {
                 <?php endif; ?>
             </div>
         </div>
+
+        <!-- Danger Zone: Delete Customer -->
+        <div class="bg-rose-50/60 rounded-3xl border border-rose-200 p-6 md:p-8 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+                <h3 class="text-base font-black text-rose-900 flex items-center gap-2">
+                    <span>🗑️ Delete Customer Permanently</span>
+                </h3>
+                <p class="text-xs text-rose-700 mt-1">
+                    Removes this customer along with all their subscriptions, vacation schedules, deliveries, invoices, and payments. If you want to keep billing history, set Status to <strong>Inactive</strong> above instead.
+                </p>
+            </div>
+            <form method="POST" action="<?= url("/customers/{$customer['id']}/delete") ?>" onsubmit="return confirm(<?= htmlspecialchars(json_encode("Permanently delete {$customer['name']}? This action cannot be undone."), ENT_QUOTES, 'UTF-8') ?>);" class="shrink-0">
+                <?= \App\Core\Auth::csrfField() ?>
+                <button type="submit" class="tap-target px-5 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-black shadow transition">
+                    Delete Customer
+                </button>
+            </form>
+        </div>
     <?php endif; ?>
 </div>

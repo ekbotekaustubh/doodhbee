@@ -96,6 +96,7 @@ return function (Router $router): void {
     $router->post('/customers', [CustomerController::class, 'store'], ['tenant']);
     $router->get('/customers/{id}/edit', [CustomerController::class, 'editView'], ['tenant']);
     $router->post('/customers/{id}', [CustomerController::class, 'update'], ['tenant']);
+    $router->post('/customers/{id}/delete', [CustomerController::class, 'delete'], ['tenant']);
     $router->get('/customers/{id}/milk-card', [CustomerController::class, 'milkCardView'], ['tenant']);
     $router->post('/customers/{id}/milk-card', [CustomerController::class, 'saveMilkCard'], ['tenant']);
     $router->get('/customers/{id}/ledger', [CustomerController::class, 'ledgerView'], ['tenant']);

@@ -106,6 +106,7 @@ return function (Router $router): void {
     $router->post('/api/customers', [CustomerApiController::class, 'store'], ['api.tenant']);
     $router->put('/api/customers/{id}', [CustomerApiController::class, 'update'], ['api.tenant']);
     $router->post('/api/customers/{id}', [CustomerApiController::class, 'update'], ['api.tenant']);
+    $router->delete('/api/customers/{id}', [CustomerApiController::class, 'destroy'], ['api.tenant']);
     $router->post('/api/customers/{id}/status', [CustomerApiController::class, 'toggleStatus'], ['api.tenant']);
     $router->get('/api/customers/{id}/month-deliveries', [CustomerApiController::class, 'monthDeliveries'], ['api.tenant']);
     $router->post('/api/customers/{id}/month-deliveries', [CustomerApiController::class, 'saveMonthDeliveries'], ['api.tenant']);

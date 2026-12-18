@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../core/api/api_client.dart';
 import '../core/constants/api_constants.dart';
+import '../core/utils/customer_actions.dart';
 import '../core/utils/json_parsers.dart';
 import '../models/customer.dart';
 import '../models/delivery_route.dart';
@@ -453,6 +454,24 @@ class _CustomerFormScreenState extends State<CustomerFormScreen> {
     }
   }
 
+  Future<void> _deleteCustomer() async {
+    final c = widget.customer;
+    if (c == null || _isSaving) return;
+
+    setState(() => _isSaving = true);
+    final deleted = await confirmAndDeleteCustomer(
+      context: context,
+      api: _api,
+      customer: c,
+    );
+    if (!mounted) return;
+    setState(() => _isSaving = false);
+
+    if (deleted) {
+      Navigator.pop(context, true);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final isEdit = widget.customer != null;
@@ -466,6 +485,14 @@ class _CustomerFormScreenState extends State<CustomerFormScreen> {
     return Scaffold(
       appBar: AppBar(
         title: Text(isEdit ? 'Edit Customer' : 'Add New Customer'),
+        actions: [
+          if (isEdit)
+            IconButton(
+              icon: const Icon(Icons.delete_outline, color: Color(0xFFDC2626)),
+              tooltip: 'Delete Customer',
+              onPressed: _isSaving ? null : _deleteCustomer,
+            ),
+        ],
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(20),

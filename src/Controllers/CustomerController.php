@@ -257,6 +257,21 @@ final class CustomerController
         Response::redirect(url("/customers/{$id}/edit"));
     }
 
+    public function delete(Request $request, array $params): void
+    {
+        Auth::requireTenantAdmin();
+        $id = (int)($params['id'] ?? 0);
+
+        $res = ApiClient::delete("/api/customers/{$id}");
+        if ($res['success']) {
+            Auth::flash('success', $res['message'] ?? 'Customer deleted successfully.');
+        } else {
+            Auth::flash('error', $res['error'] ?? 'Failed to delete customer.');
+        }
+
+        Response::redirect(url('/customers'));
+    }
+
     public function addLeave(Request $request, array $params): void
     {
         Auth::requireTenantAdmin();

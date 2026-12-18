@@ -239,6 +239,15 @@ class DatabaseHelper {
     return Sqflite.firstIntValue(res) ?? 0;
   }
 
+  /// Remove cached records for a deleted customer.
+  Future<void> deleteCustomerLocally(int customerId) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('deliveries', where: 'customer_id = ?', whereArgs: [customerId]);
+      await txn.delete('customers', where: 'id = ?', whereArgs: [customerId]);
+    });
+  }
+
   /// Clear all tenant-scoped offline data (deliveries, customers, sync_outbox) on logout or account switch.
   Future<void> clearAllData() async {
     final db = await database;

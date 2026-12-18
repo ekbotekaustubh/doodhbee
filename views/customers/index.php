@@ -184,6 +184,12 @@
                         <a href="<?= url("/customers/{$c['id']}/edit") ?>" class="tap-target px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold border border-slate-300 transition flex items-center gap-1 shadow-sm">
                             <span>✏️ Edit & Vacations</span>
                         </a>
+                        <form method="POST" action="<?= url("/customers/{$c['id']}/delete") ?>" onsubmit="return confirm(<?= htmlspecialchars(json_encode("Permanently delete {$c['name']}? This will remove all their subscriptions, deliveries, invoices, and payment history. To keep records, set Status to Inactive instead."), ENT_QUOTES, 'UTF-8') ?>);" class="inline">
+                            <?= \App\Core\Auth::csrfField() ?>
+                            <button type="submit" class="tap-target px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold border border-rose-200 transition flex items-center gap-1 shadow-sm" title="Delete Customer">
+                                <span>🗑️ Delete</span>
+                            </button>
+                        </form>
                     </div>
                 </div>
             <?php endforeach; ?>

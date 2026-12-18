@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../core/api/api_client.dart';
 import '../core/constants/api_constants.dart';
+import '../core/utils/customer_actions.dart';
 import '../core/utils/json_parsers.dart';
 import '../models/customer.dart';
 import 'customer_csv_import_screen.dart';
@@ -294,6 +295,13 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
                                           ),
                                         ),
                                       );
+                                    } else if (val == 'delete') {
+                                      final deleted = await confirmAndDeleteCustomer(
+                                        context: context,
+                                        api: _api,
+                                        customer: c,
+                                      );
+                                      if (deleted) _loadCustomers();
                                     }
                                   },
                                   itemBuilder: (_) => [
@@ -301,6 +309,10 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
                                     const PopupMenuItem(value: 'edit', child: Text('✏️ Edit Profile')),
                                     const PopupMenuItem(value: 'ledger', child: Text('📜 Customer Ledger')),
                                     const PopupMenuItem(value: 'vacation', child: Text('🏖 Vacation / Pause')),
+                                    const PopupMenuItem(
+                                      value: 'delete',
+                                      child: Text('🗑️ Delete Customer', style: TextStyle(color: Color(0xFFDC2626))),
+                                    ),
                                   ],
                                 ),
                               ),
