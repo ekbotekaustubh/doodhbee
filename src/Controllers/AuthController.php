@@ -63,7 +63,8 @@ final class AuthController
     public function registerView(Request $request): void
     {
         if (Auth::isTenant()) {
-            Auth::logout();
+            Auth::resetApiState();
+            unset($_SESSION['tenant'], $_SESSION['api_token']);
         }
         View::render('auth/register', [
             'error' => Auth::flash('error')
@@ -77,6 +78,7 @@ final class AuthController
         $phone = trim((string)$request->post('phone', ''));
         $email = trim((string)$request->post('email', ''));
         $password = (string)$request->post('password', '');
+        $website = (string)$request->post('website', '');
 
         // Register via REST API
         $res = ApiClient::post('/api/auth/register', [
@@ -85,11 +87,20 @@ final class AuthController
             'phone' => $phone,
             'email' => $email,
             'password' => $password,
+            'website' => $website,
             'device_name' => 'Web Browser',
         ]);
 
         if (!$res['success'] || empty($res['data']['tenant'])) {
-            Auth::flash('error', $res['error'] ?? 'Registration failed. Please check your details.');
+            $errMsg = $res['error'] ?? 'Registration failed. Please check your details.';
+            $details = $res['body']['details'] ?? null;
+            if (is_array($details) && !empty($details)) {
+                $firstDetail = reset($details);
+                if (is_string($firstDetail) && $firstDetail !== '') {
+                    $errMsg = $firstDetail;
+                }
+            }
+            Auth::flash('error', $errMsg);
             Response::redirect(url('/register'));
         }
 
@@ -101,6 +112,74 @@ final class AuthController
 
         Auth::flash('success', "Welcome to DoodhBee! Your free account is ready.");
         Response::redirect(url('/'));
+    }
+
+    public function forgotPasswordView(Request $request): void
+    {
+        View::render('auth/forgot_password', [
+            'error' => Auth::flash('error'),
+            'success' => Auth::flash('success'),
+        ], 'auth');
+    }
+
+    public function forgotPassword(Request $request): void
+    {
+        $email = trim((string)$request->post('email', ''));
+        $res = ApiClient::post('/api/auth/forgot-password', [
+            'email' => $email,
+        ]);
+
+        if ($res['success']) {
+            Auth::flash('success', $res['message'] ?? 'If an account matches, reset instructions have been sent.');
+            Response::redirect(url('/reset-password?email=' . urlencode($email)));
+        }
+
+        Auth::flash('error', $res['error'] ?? 'Unable to process password reset request.');
+        Response::redirect(url('/forgot-password'));
+    }
+
+    public function resetPasswordView(Request $request): void
+    {
+        View::render('auth/reset_password', [
+            'email' => trim((string)$request->get('email', '')),
+            'token' => trim((string)$request->get('token', '')),
+            'error' => Auth::flash('error'),
+            'success' => Auth::flash('success'),
+        ], 'auth');
+    }
+
+    public function resetPassword(Request $request): void
+    {
+        $email = trim((string)$request->post('email', ''));
+        $token = trim((string)$request->post('token', ''));
+        $code = trim((string)$request->post('code', ''));
+        $newPassword = (string)$request->post('new_password', '');
+        $confirmPassword = (string)$request->post('confirm_password', '');
+
+        $res = ApiClient::post('/api/auth/reset-password', [
+            'email' => $email,
+            'token' => $token,
+            'code' => $code,
+            'new_password' => $newPassword,
+            'confirm_password' => $confirmPassword,
+        ]);
+
+        if ($res['success']) {
+            Auth::flash('success', $res['message'] ?? 'Password reset successfully. Please sign in.');
+            Response::redirect(url('/login'));
+        }
+
+        $errMsg = $res['error'] ?? 'Failed to reset password.';
+        $details = $res['body']['details'] ?? null;
+        if (is_array($details) && !empty($details)) {
+            $firstDetail = reset($details);
+            if (is_string($firstDetail) && $firstDetail !== '') {
+                $errMsg = $firstDetail;
+            }
+        }
+        Auth::flash('error', $errMsg);
+        $qs = $token !== '' ? ('?token=' . urlencode($token) . '&email=' . urlencode($email)) : ('?email=' . urlencode($email));
+        Response::redirect(url('/reset-password' . $qs));
     }
 
     public function adminLoginView(Request $request): void

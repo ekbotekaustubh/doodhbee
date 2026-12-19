@@ -23,7 +23,10 @@
         </div>
 
         <div>
-            <label class="block text-xs font-black uppercase text-slate-300 mb-1">Password</label>
+            <div class="flex items-center justify-between mb-1">
+                <label class="block text-xs font-black uppercase text-slate-300">Password</label>
+                <a href="<?= url('/forgot-password') ?>" class="text-xs font-bold text-blue-400 hover:underline">Forgot Password?</a>
+            </div>
             <input type="password" name="password" required placeholder="••••••••" class="w-full text-sm font-semibold px-4 py-3 bg-slate-900 border border-slate-700 text-white rounded-xl focus:ring-2 focus:ring-blue-500">
         </div>
 

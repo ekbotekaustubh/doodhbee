@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../core/api/api_client.dart';
+import '../core/api/auth_service.dart';
 import '../core/constants/api_constants.dart';
 import '../core/utils/external_links.dart';
 import '../core/utils/json_parsers.dart';
@@ -26,6 +27,15 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
   final _phoneCtrl = TextEditingController();
   final _emailCtrl = TextEditingController();
   final _invoiceFooterCtrl = TextEditingController();
+
+  // Change password controllers
+  final _currentPasswordCtrl = TextEditingController();
+  final _newPasswordCtrl = TextEditingController();
+  final _confirmPasswordCtrl = TextEditingController();
+  bool _changingPassword = false;
+  bool _obscureCurrentPass = true;
+  bool _obscureNewPass = true;
+  bool _obscureConfirmPass = true;
 
   // Taxes controllers
   bool _taxEnabled = false;
@@ -63,6 +73,9 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
     _phoneCtrl.dispose();
     _emailCtrl.dispose();
     _invoiceFooterCtrl.dispose();
+    _currentPasswordCtrl.dispose();
+    _newPasswordCtrl.dispose();
+    _confirmPasswordCtrl.dispose();
     _taxLabelCtrl.dispose();
     _taxPercentageCtrl.dispose();
     _taxNumberCtrl.dispose();
@@ -165,6 +178,53 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(res.error ?? 'Failed to update profile')),
+      );
+    }
+  }
+
+  Future<void> _changePassword() async {
+    final currentPass = _currentPasswordCtrl.text;
+    final newPass = _newPasswordCtrl.text;
+    final confirmPass = _confirmPasswordCtrl.text;
+
+    if (currentPass.isEmpty || newPass.length < 6) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter current password and a new password (min 6 chars).')),
+      );
+      return;
+    }
+    if (newPass != confirmPass) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('New password and confirmation do not match.')),
+      );
+      return;
+    }
+
+    setState(() => _changingPassword = true);
+    final res = await AuthService().changePassword(
+      currentPassword: currentPass,
+      newPassword: newPass,
+      confirmPassword: confirmPass,
+    );
+    if (!mounted) return;
+    setState(() => _changingPassword = false);
+
+    if (res.success) {
+      _currentPasswordCtrl.clear();
+      _newPasswordCtrl.clear();
+      _confirmPasswordCtrl.clear();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(res.message ?? 'Password updated successfully!'),
+          backgroundColor: const Color(0xFF059669),
+        ),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(res.error ?? 'Failed to change password.'),
+          backgroundColor: const Color(0xFFDC2626),
+        ),
       );
     }
   }
@@ -752,7 +812,7 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
                           TextField(
                             controller: _emailCtrl,
                             keyboardType: TextInputType.emailAddress,
-                            decoration: const InputDecoration(labelText: 'Email Address (Optional)', border: OutlineInputBorder()),
+                            decoration: const InputDecoration(labelText: 'Email Address *', border: OutlineInputBorder()),
                           ),
                           const SizedBox(height: 16),
                           TextField(
@@ -771,6 +831,70 @@ class _SettingsScreenState extends State<SettingsScreen> with SingleTickerProvid
                             label: const Text('Save Profile Details'),
                             style: ElevatedButton.styleFrom(
                               backgroundColor: const Color(0xFF0284C7),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 14),
+                            ),
+                          ),
+                          const SizedBox(height: 28),
+                          const Divider(),
+                          const SizedBox(height: 16),
+                          const Text(
+                            '🔐 Change Password',
+                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: Color(0xFF0F172A)),
+                          ),
+                          const SizedBox(height: 4),
+                          const Text(
+                            'Update your account password (minimum 6 characters).',
+                            style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                          ),
+                          const SizedBox(height: 14),
+                          TextField(
+                            controller: _currentPasswordCtrl,
+                            obscureText: _obscureCurrentPass,
+                            decoration: InputDecoration(
+                              labelText: 'Current Password *',
+                              border: const OutlineInputBorder(),
+                              suffixIcon: IconButton(
+                                icon: Icon(_obscureCurrentPass ? Icons.visibility_off : Icons.visibility),
+                                onPressed: () => setState(() => _obscureCurrentPass = !_obscureCurrentPass),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: _newPasswordCtrl,
+                            obscureText: _obscureNewPass,
+                            decoration: InputDecoration(
+                              labelText: 'New Password (min 6 chars) *',
+                              border: const OutlineInputBorder(),
+                              suffixIcon: IconButton(
+                                icon: Icon(_obscureNewPass ? Icons.visibility_off : Icons.visibility),
+                                onPressed: () => setState(() => _obscureNewPass = !_obscureNewPass),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: _confirmPasswordCtrl,
+                            obscureText: _obscureConfirmPass,
+                            decoration: InputDecoration(
+                              labelText: 'Confirm New Password *',
+                              border: const OutlineInputBorder(),
+                              suffixIcon: IconButton(
+                                icon: Icon(_obscureConfirmPass ? Icons.visibility_off : Icons.visibility),
+                                onPressed: () => setState(() => _obscureConfirmPass = !_obscureConfirmPass),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          ElevatedButton.icon(
+                            onPressed: _changingPassword ? null : _changePassword,
+                            icon: _changingPassword
+                                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                                : const Icon(Icons.lock_reset),
+                            label: Text(_changingPassword ? 'Updating...' : 'Update Password'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF0F172A),
                               foregroundColor: Colors.white,
                               padding: const EdgeInsets.symmetric(vertical: 14),
                             ),

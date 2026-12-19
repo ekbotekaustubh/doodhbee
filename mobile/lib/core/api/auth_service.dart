@@ -49,6 +49,38 @@ class AuthService {
     return res;
   }
 
+  Future<ApiResponse> forgotPassword(String email) async {
+    return await _api.post(ApiConstants.forgotPassword, data: {
+      'email': email.trim(),
+    });
+  }
+
+  Future<ApiResponse> resetPassword({
+    required String email,
+    required String code,
+    required String newPassword,
+    required String confirmPassword,
+  }) async {
+    return await _api.post(ApiConstants.resetPassword, data: {
+      'email': email.trim(),
+      'code': code.trim(),
+      'new_password': newPassword,
+      'confirm_password': confirmPassword,
+    });
+  }
+
+  Future<ApiResponse> changePassword({
+    required String currentPassword,
+    required String newPassword,
+    required String confirmPassword,
+  }) async {
+    return await _api.post(ApiConstants.changePassword, data: {
+      'current_password': currentPassword,
+      'new_password': newPassword,
+      'confirm_password': confirmPassword,
+    });
+  }
+
   Future<void> logout() async {
     try {
       await _api.post(ApiConstants.logout);

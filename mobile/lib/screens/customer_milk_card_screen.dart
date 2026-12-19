@@ -26,9 +26,11 @@ class _CustomerMilkCardScreenState extends State<CustomerMilkCardScreen> {
 
   bool _isLoading = false;
   bool _isSaving = false;
+  String? _errorMessage;
 
   List<Map<String, dynamic>> _days = [];
   Map<String, dynamic> _summary = {};
+  double _fallbackUnitRate = 60.0;
 
   @override
   void initState() {
@@ -66,7 +68,10 @@ class _CustomerMilkCardScreenState extends State<CustomerMilkCardScreen> {
   }
 
   Future<void> _loadSheet() async {
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
 
     try {
       final res = await _api.get(
@@ -81,6 +86,42 @@ class _CustomerMilkCardScreenState extends State<CustomerMilkCardScreen> {
       if (res.success && res.data is Map) {
         final data = Map<String, dynamic>.from(res.data as Map);
         final rawDays = (data['days'] as List? ?? []);
+
+        double defaultUnitRate = 60.0;
+        final customerMap = data['customer'] is Map ? Map<String, dynamic>.from(data['customer'] as Map) : null;
+        final subsList = customerMap?['subscriptions'] as List?;
+        if (subsList != null && subsList.isNotEmpty) {
+          double totalQ = 0.0;
+          double totalAmt = 0.0;
+          for (final s in subsList) {
+            if (s is Map) {
+              final q = parseDouble(s['default_quantity'], 0.0);
+              final r = parseDouble(s['effective_rate'] ?? s['custom_rate'] ?? s['product_default_rate'], 0.0);
+              if (q > 0 && r > 0) {
+                totalQ += q;
+                totalAmt += q * r;
+              }
+            }
+          }
+          if (totalQ > 0 && totalAmt > 0) {
+            defaultUnitRate = totalAmt / totalQ;
+          }
+        }
+
+        double extractShiftRate(Map<String, dynamic> sh, double fallback) {
+          final q = parseDouble(sh['quantity'], 0.0);
+          final amt = parseDouble(sh['amount'], 0.0);
+          if (q > 0 && amt > 0) {
+            return amt / q;
+          }
+          final prods = sh['products'] as List?;
+          if (prods != null && prods.isNotEmpty && prods.first is Map) {
+            final firstProd = Map<String, dynamic>.from(prods.first as Map);
+            final pRate = parseDouble(firstProd['unit_price'], 0.0);
+            if (pRate > 0) return pRate;
+          }
+          return fallback;
+        }
 
         final parsedDays = rawDays.map((d) {
           final dMap = Map<String, dynamic>.from(d as Map);
@@ -97,7 +138,8 @@ class _CustomerMilkCardScreenState extends State<CustomerMilkCardScreen> {
             'notes': '',
           });
 
-          // Ensure default fallback quantities and valid statuses
+          morning['unit_rate'] = extractShiftRate(morning, defaultUnitRate);
+          evening['unit_rate'] = extractShiftRate(evening, defaultUnitRate);
           morning['quantity'] = parseDouble(morning['quantity'], 1.0);
           evening['quantity'] = parseDouble(evening['quantity'], 0.0);
           final mSt = morning['status']?.toString() ?? 'delivered';
@@ -121,26 +163,17 @@ class _CustomerMilkCardScreenState extends State<CustomerMilkCardScreen> {
         }).toList();
 
         setState(() {
+          _fallbackUnitRate = defaultUnitRate;
           _days = parsedDays;
           _summary = Map<String, dynamic>.from(data['summary'] as Map? ?? {});
         });
         _recalculateSummary();
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(res.error ?? 'Failed to load milk card.'),
-            backgroundColor: Colors.red,
-          ),
-        );
+        setState(() => _errorMessage = res.error ?? 'Failed to load milk card.');
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error loading milk card: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
+        setState(() => _errorMessage = 'Error loading milk card: $e');
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
@@ -162,8 +195,9 @@ class _CustomerMilkCardScreenState extends State<CustomerMilkCardScreen> {
         final st = sh['status']?.toString() ?? 'delivered';
         if (st == 'delivered') {
           final q = (sh['quantity'] as num?)?.toDouble() ?? 0.0;
+          final rate = parseDouble(sh['unit_rate'], _fallbackUnitRate);
           totalLitres += q;
-          totalAmount += q * 60.0; // standard fallback multiplier
+          totalAmount += q * rate;
           delShifts++;
         } else if (st == 'skipped') {
           skipShifts++;
@@ -415,10 +449,13 @@ class _CustomerMilkCardScreenState extends State<CustomerMilkCardScreen> {
 
                 // Summary KPI Ribbon
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   color: const Color(0xFFF1F5F9),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceAround,
+                    spacing: 12,
+                    runSpacing: 8,
                     children: [
                       _kpiItem('Total Litres', '${totalLitres.toStringAsFixed(1)} L', const Color(0xFF0284C7)),
                       _kpiItem('Delivered', '$delShifts shifts', const Color(0xFF059669)),
@@ -431,7 +468,59 @@ class _CustomerMilkCardScreenState extends State<CustomerMilkCardScreen> {
 
                 // Days List (1 to 31)
                 Expanded(
-                  child: ListView.builder(
+                  child: _errorMessage != null
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Icon(Icons.error_outline, color: Color(0xFFDC2626), size: 42),
+                                const SizedBox(height: 12),
+                                Text(
+                                  _errorMessage!,
+                                  style: const TextStyle(color: Color(0xFF991B1B), fontWeight: FontWeight.w600),
+                                  textAlign: TextAlign.center,
+                                ),
+                                const SizedBox(height: 16),
+                                ElevatedButton.icon(
+                                  onPressed: _loadSheet,
+                                  style: ElevatedButton.styleFrom(
+                                    minimumSize: const Size(140, 44),
+                                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                                  ),
+                                  icon: const Icon(Icons.refresh, size: 18),
+                                  label: const Text('Retry'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      : _days.isEmpty
+                          ? Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(24),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    const Icon(Icons.calendar_month_outlined, color: Color(0xFF94A3B8), size: 48),
+                                    const SizedBox(height: 12),
+                                    const Text(
+                                      'No milk card entries found for this month.',
+                                      style: TextStyle(color: Color(0xFF64748B), fontWeight: FontWeight.w600),
+                                      textAlign: TextAlign.center,
+                                    ),
+                                    const SizedBox(height: 14),
+                                    OutlinedButton.icon(
+                                      onPressed: _loadSheet,
+                                      icon: const Icon(Icons.refresh, size: 18),
+                                      label: const Text('Reload'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            )
+                          : ListView.builder(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                     itemCount: _days.length,
                     itemBuilder: (context, idx) {
@@ -571,6 +660,7 @@ class _CustomerMilkCardScreenState extends State<CustomerMilkCardScreen> {
                           style: ElevatedButton.styleFrom(
                             backgroundColor: const Color(0xFF0284C7),
                             foregroundColor: Colors.white,
+                            minimumSize: const Size(132, 46),
                             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                           ),
@@ -624,35 +714,33 @@ class _CustomerMilkCardScreenState extends State<CustomerMilkCardScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(title, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: fg)),
-              DropdownButton<String>(
-                value: status,
-                isDense: true,
-                underline: const SizedBox(),
-                items: const [
-                  DropdownMenuItem(value: 'delivered', child: Text('✓ Delivered', style: TextStyle(fontSize: 11))),
-                  DropdownMenuItem(value: 'skipped', child: Text('✗ Skipped', style: TextStyle(fontSize: 11))),
-                  DropdownMenuItem(value: 'leave', child: Text('🏖 Leave', style: TextStyle(fontSize: 11))),
-                ],
-                onChanged: (newVal) {
-                  if (newVal != null) {
-                    setState(() {
-                      shiftMap['status'] = newVal;
-                      if (newVal != 'delivered') {
-                        shiftMap['quantity'] = 0.0;
-                      } else if (qty <= 0) {
-                        shiftMap['quantity'] = 1.0;
-                      }
-                    });
-                    onChanged();
-                  }
-                },
-              ),
+          Text(title, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: fg)),
+          const SizedBox(height: 4),
+          DropdownButton<String>(
+            value: status,
+            isDense: true,
+            isExpanded: true,
+            underline: const SizedBox(),
+            items: const [
+              DropdownMenuItem(value: 'delivered', child: Text('✓ Delivered', style: TextStyle(fontSize: 11))),
+              DropdownMenuItem(value: 'skipped', child: Text('✗ Skipped', style: TextStyle(fontSize: 11))),
+              DropdownMenuItem(value: 'leave', child: Text('🏖 Leave', style: TextStyle(fontSize: 11))),
             ],
+            onChanged: (newVal) {
+              if (newVal != null) {
+                setState(() {
+                  shiftMap['status'] = newVal;
+                  if (newVal != 'delivered') {
+                    shiftMap['quantity'] = 0.0;
+                  } else if (qty <= 0) {
+                    shiftMap['quantity'] = 1.0;
+                  }
+                });
+                onChanged();
+              }
+            },
           ),
+          const SizedBox(height: 4),
           if (status == 'delivered')
             Row(
               children: [

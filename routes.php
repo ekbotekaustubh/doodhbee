@@ -67,6 +67,10 @@ return function (Router $router): void {
     $router->post('/login', [AuthController::class, 'login']);
     $router->get('/register', [AuthController::class, 'registerView']);
     $router->post('/register', [AuthController::class, 'register']);
+    $router->get('/forgot-password', [AuthController::class, 'forgotPasswordView']);
+    $router->post('/forgot-password', [AuthController::class, 'forgotPassword']);
+    $router->get('/reset-password', [AuthController::class, 'resetPasswordView']);
+    $router->post('/reset-password', [AuthController::class, 'resetPassword']);
     $router->get('/logout', [AuthController::class, 'logout']);
     if (isDemoMode()) {
         $router->get('/demo/{role}', [AuthController::class, 'demoSwitch']);
@@ -124,6 +128,7 @@ return function (Router $router): void {
     // 6. Settings, Taxes, Surcharges & Subscription
     $router->get('/settings', [SettingsController::class, 'index'], ['tenant']);
     $router->post('/settings/profile', [SettingsController::class, 'updateProfile'], ['tenant']);
+    $router->post('/settings/password', [SettingsController::class, 'changePassword'], ['tenant']);
     $router->post('/settings/taxes', [SettingsController::class, 'updateTaxes'], ['tenant']);
     $router->post('/settings/whatsapp', [SettingsController::class, 'updateWhatsApp'], ['tenant']);
     $router->post('/settings/whatsapp/meta-connect', [SettingsController::class, 'metaConnect'], ['tenant']);

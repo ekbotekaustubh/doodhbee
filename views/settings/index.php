@@ -55,6 +55,39 @@
         </form>
     </div>
 
+    <!-- Section 1b: Account Security & Change Password -->
+    <div id="change-password-section" class="bg-white rounded-3xl border border-slate-200 p-6 md:p-8 shadow-sm">
+        <h2 class="text-lg font-black text-slate-900 mb-1 flex items-center gap-2">
+            <span>🔐 Change Account Password</span>
+        </h2>
+        <p class="text-xs text-slate-500 mb-6">Update your login password. Minimum 6 characters required.</p>
+
+        <form method="POST" action="<?= url('/settings/password') ?>" class="space-y-4">
+            <?= \App\Core\Auth::csrfField() ?>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                    <label class="block text-xs font-black uppercase text-slate-700 mb-1">Current Password *</label>
+                    <input type="password" name="current_password" required autocomplete="current-password" placeholder="••••••••" class="w-full text-sm font-semibold px-3.5 py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500">
+                </div>
+                <div>
+                    <label class="block text-xs font-black uppercase text-slate-700 mb-1">New Password *</label>
+                    <input type="password" name="new_password" required minlength="6" autocomplete="new-password" placeholder="Min 6 characters" class="w-full text-sm font-semibold px-3.5 py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500">
+                </div>
+                <div>
+                    <label class="block text-xs font-black uppercase text-slate-700 mb-1">Confirm Password *</label>
+                    <input type="password" name="confirm_password" required minlength="6" autocomplete="new-password" placeholder="Re-enter password" class="w-full text-sm font-semibold px-3.5 py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500">
+                </div>
+            </div>
+
+            <div class="text-right pt-2">
+                <button type="submit" class="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-black shadow transition">
+                    Update Password
+                </button>
+            </div>
+        </form>
+    </div>
+
     <!-- Section 2: Tax Configuration & UPI Payment Info -->
     <div class="bg-white rounded-3xl border border-slate-200 p-6 md:p-8 shadow-sm">
         <h2 class="text-lg font-black text-slate-900 mb-1 flex items-center gap-2">

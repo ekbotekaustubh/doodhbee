@@ -27,9 +27,15 @@
                 <input type="tel" name="phone" required placeholder="9876543210" class="w-full text-sm font-semibold px-4 py-2.5 bg-slate-900 border border-slate-700 text-white rounded-xl focus:ring-2 focus:ring-blue-500">
             </div>
             <div>
-                <label class="block text-xs font-black uppercase text-slate-300 mb-1">Email (Optional)</label>
-                <input type="email" name="email" placeholder="dairy@example.com" class="w-full text-sm font-semibold px-4 py-2.5 bg-slate-900 border border-slate-700 text-white rounded-xl focus:ring-2 focus:ring-blue-500">
+                <label class="block text-xs font-black uppercase text-slate-300 mb-1">Email *</label>
+                <input type="email" name="email" required placeholder="dairy@example.com" class="w-full text-sm font-semibold px-4 py-2.5 bg-slate-900 border border-slate-700 text-white rounded-xl focus:ring-2 focus:ring-blue-500">
             </div>
+        </div>
+
+        <!-- Honeypot field for bot trap -->
+        <div class="hidden" aria-hidden="true">
+            <label for="website">Website</label>
+            <input type="text" id="website" name="website" tabindex="-1" autocomplete="off">
         </div>
 
         <div>

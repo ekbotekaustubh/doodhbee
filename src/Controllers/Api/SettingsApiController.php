@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace App\Controllers\Api;
 
 use App\Core\Auth;
+use App\Core\InputValidator;
 use App\Core\Request;
 use App\Services\MetaEmbeddedSignupService;
 
@@ -94,13 +95,29 @@ final class SettingsApiController extends ApiBaseController
             'phone' => 'required',
         ]);
 
+        if (!isset($errors['business_name'])) {
+            $bizErr = InputValidator::validateDisplayText($businessName, 'Business name', 150);
+            if ($bizErr !== null) {
+                $errors['business_name'] = $bizErr;
+            }
+        }
+        if (!isset($errors['owner_name'])) {
+            $ownErr = InputValidator::validateDisplayText($ownerName, 'Owner name', 100);
+            if ($ownErr !== null) {
+                $errors['owner_name'] = $ownErr;
+            }
+        }
+
         if (!empty($errors)) {
             $this->jsonError('Validation failed', 422, 'VALIDATION_ERROR', $errors);
         }
 
+        $normalizedPhone = InputValidator::normalizePhone($phone);
+        $normalizedEmail = $email !== '' ? strtolower($email) : null;
+
         $this->db->execute(
             "UPDATE tenants SET business_name = ?, owner_name = ?, phone = ?, email = ? WHERE id = ?",
-            [$businessName, $ownerName, $phone, empty($email) ? null : $email, $tenantId]
+            [$businessName, $ownerName, $normalizedPhone, $normalizedEmail, $tenantId]
         );
 
         $this->db->execute(

@@ -71,6 +71,9 @@ return function (Router $router): void {
     // 1. Authentication
     $router->post('/api/auth/login', [AuthApiController::class, 'login']);
     $router->post('/api/auth/register', [AuthApiController::class, 'register']);
+    $router->post('/api/auth/forgot-password', [AuthApiController::class, 'forgotPassword']);
+    $router->post('/api/auth/reset-password', [AuthApiController::class, 'resetPassword']);
+    $router->post('/api/auth/change-password', [AuthApiController::class, 'changePassword'], ['api.tenant']);
     $router->get('/api/auth/me', [AuthApiController::class, 'me'], ['api.tenant']);
     $router->post('/api/auth/logout', [AuthApiController::class, 'logout'], ['api.tenant']);
     $router->post('/api/admin/auth/login', [AuthApiController::class, 'adminLogin']);
@@ -146,6 +149,8 @@ return function (Router $router): void {
     $router->get('/api/settings', [SettingsApiController::class, 'getSettings'], ['api.tenant']);
     $router->put('/api/settings/profile', [SettingsApiController::class, 'updateProfile'], ['api.tenant']);
     $router->post('/api/settings/profile', [SettingsApiController::class, 'updateProfile'], ['api.tenant']);
+    $router->put('/api/settings/password', [AuthApiController::class, 'changePassword'], ['api.tenant']);
+    $router->post('/api/settings/password', [AuthApiController::class, 'changePassword'], ['api.tenant']);
     $router->put('/api/settings/taxes', [SettingsApiController::class, 'updateTaxes'], ['api.tenant']);
     $router->post('/api/settings/taxes', [SettingsApiController::class, 'updateTaxes'], ['api.tenant']);
     $router->put('/api/settings/upi', [SettingsApiController::class, 'updateUpi'], ['api.tenant']);

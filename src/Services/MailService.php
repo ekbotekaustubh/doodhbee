@@ -19,7 +19,8 @@ final class MailService
         string $toName,
         string $subject,
         string $htmlBody,
-        array $attachments = []
+        array $attachments = [],
+        ?string $fromAddressOverride = null
     ): array {
         $toEmail = trim($toEmail);
         if ($toEmail === '' || !filter_var($toEmail, FILTER_VALIDATE_EMAIL)) {
@@ -30,7 +31,9 @@ final class MailService
             return ['success' => true, 'status' => 'sent'];
         }
 
-        $fromAddress = (string)Env::get('MAIL_FROM_ADDRESS', 'hello@doodhbee.com');
+        $fromAddress = ($fromAddressOverride !== null && trim($fromAddressOverride) !== '')
+            ? trim($fromAddressOverride)
+            : (string)Env::get('MAIL_FROM_ADDRESS', 'hello@doodhbee.com');
         $fromName = (string)Env::get('MAIL_FROM_NAME', 'Shri Ram Open Source Technologies');
         $driver = strtolower((string)Env::get('MAIL_DRIVER', 'smtp'));
         $smtpHost = trim((string)Env::get('SMTP_HOST', ''));

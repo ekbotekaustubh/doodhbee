@@ -15,7 +15,7 @@ Auth::startSession();
 $request = new Request();
 $path = $request->path();
 
-$authPaths = ['/login', '/register', '/admin/login', '/logout'];
+$authPaths = ['/login', '/register', '/forgot-password', '/reset-password', '/admin/login', '/logout'];
 $isAuthPath = in_array($path, $authPaths, true) || str_starts_with($path, '/demo') || str_starts_with($path, '/api');
 
 // In demo/development environments, optionally auto-login to Tenant 1 if explicitly enabled via ALLOW_DEMO_MODE=true

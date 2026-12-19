@@ -1429,6 +1429,7 @@ runApiTest("API Auth (Register, Me, Logout) & Subscription Invoices", function()
             'business_name' => 'Dup',
             'owner_name' => 'Dup',
             'phone' => $regPhone,
+            'email' => 'dup_' . time() . '@test.local',
             'password' => 'secret123',
         ]);
         if ($dupPhone['status'] !== 422) {
@@ -1792,6 +1793,7 @@ runApiTest("API Quota 403s, Suspended Auth, Rider Dashboard & Product In-Use", f
         'business_name' => 'Quota API Guard Dairy',
         'owner_name' => 'Guard Owner',
         'phone' => '9111188888',
+        'email' => 'quota_guard_' . time() . '@test.local',
         'password' => 'secret123',
     ]);
     $qTid = (int)$reg['body']['data']['tenant']['id'];
@@ -2021,6 +2023,7 @@ runApiTest("Security Hardening: Register Rate Limit, Rider Invoice Route Scope &
             'business_name' => 'Spam Dairy',
             'owner_name' => 'Spammer',
             'phone' => '9111177779',
+            'email' => 'spam_rl@test.local',
             'password' => 'secret123',
         ]);
         if ($throttled['status'] !== 429 || ($throttled['body']['code'] ?? '') !== 'TOO_MANY_REQUESTS') {
@@ -2181,6 +2184,173 @@ runApiTest("API Customers: Delete Authorization, Tenant Isolation, Cascade & Quo
         }
     } finally {
         $db->execute("DELETE FROM customers WHERE id = ?", [$delCid]);
+    }
+}, $passed, $failed);
+
+// ==========================================
+// TEST 31: Auth Hardening (Compulsory Email, Spam Guard, Phone Normalization, Change & Forgot/Reset Password)
+// ==========================================
+runApiTest("API Auth: Compulsory Email, Spam Guard, Login Normalization, Change & Forgot/Reset Password", function() use ($db) {
+    $regThrottleKey = 'api_register:' . (string)($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
+    \App\Core\RateLimiter::reset($regThrottleKey);
+
+    // 1. Email is compulsory on register
+    $noEmailRes = callApi('POST', '/api/auth/register', [
+        'business_name' => 'No Email Dairy',
+        'owner_name' => 'Owner',
+        'phone' => '9666622110',
+        'password' => 'secret123',
+    ]);
+    if ($noEmailRes['status'] !== 422 || empty($noEmailRes['body']['details']['email'])) {
+        throw new \Exception("Expected 422 email required error, got: " . json_encode($noEmailRes));
+    }
+
+    // 2. Spam / URL business_name rejected on register
+    $spamRes = callApi('POST', '/api/auth/register', [
+        'business_name' => '* * * SCAM SERVICE 24/7: https://myxa.cc/ * * * hs=c0ba8827e11e16aaa35908f440cf4d99* ххх*',
+        'owner_name' => 'Spam Bot',
+        'phone' => '9666622111',
+        'email' => 'spambot_' . time() . '@test.local',
+        'password' => 'secret123',
+    ]);
+    if ($spamRes['status'] !== 422 || empty($spamRes['body']['details']['business_name'])) {
+        throw new \Exception("Expected 422 spam rejection for business_name, got: " . json_encode($spamRes));
+    }
+
+    // 3. Register with formatted phone & mixed-case email, then login immediately with normalized variants
+    $rawPhone = '+91 96666-11223';
+    $cleanPhone = '9666611223';
+    $rawEmail = 'FreshDairy_' . time() . '@Example.Com';
+    $lowerEmail = strtolower($rawEmail);
+
+    $regRes = callApi('POST', '/api/auth/register', [
+        'business_name' => 'Fresh Morning Dairy',
+        'owner_name' => 'Kiran Rao',
+        'phone' => $rawPhone,
+        'email' => $rawEmail,
+        'password' => 'InitPass@123',
+    ]);
+    if ($regRes['status'] !== 201 || empty($regRes['body']['data']['tenant']['id'])) {
+        throw new \Exception("Registration failed: " . json_encode($regRes));
+    }
+    $tid = (int)$regRes['body']['data']['tenant']['id'];
+
+    try {
+        // Login with 10-digit phone, +91 phone, and lowercase email
+        foreach ([$cleanPhone, '+91' . $cleanPhone, $lowerEmail] as $loginIdent) {
+            $loginRes = callApi('POST', '/api/auth/login', [
+                'login' => $loginIdent,
+                'password' => 'InitPass@123',
+            ]);
+            if ($loginRes['status'] !== 200 || empty($loginRes['body']['data']['token'])) {
+                throw new \Exception("Login failed for '{$loginIdent}': " . json_encode($loginRes));
+            }
+        }
+        $tok = (string)$loginRes['body']['data']['token'];
+
+        // Spam guard on Settings profile update
+        $spamProf = callApi('PUT', '/api/settings/profile', [
+            'business_name' => 'Visit https://myxa.cc/ now',
+            'owner_name' => 'Kiran Rao',
+            'phone' => $cleanPhone,
+        ], $tok);
+        if ($spamProf['status'] !== 422) {
+            throw new \Exception("Expected 422 spam rejection on profile update, got: " . json_encode($spamProf));
+        }
+
+        // 4. Change password: wrong current fails, valid succeeds
+        $badChange = callApi('POST', '/api/auth/change-password', [
+            'current_password' => 'WrongPass',
+            'new_password' => 'NewPass@456',
+            'confirm_password' => 'NewPass@456',
+        ], $tok);
+        if ($badChange['status'] !== 422) {
+            throw new \Exception("Expected 422 on wrong current_password, got: " . json_encode($badChange));
+        }
+
+        $goodChange = callApi('POST', '/api/auth/change-password', [
+            'current_password' => 'InitPass@123',
+            'new_password' => 'NewPass@456',
+            'confirm_password' => 'NewPass@456',
+        ], $tok);
+        if ($goodChange['status'] !== 200) {
+            throw new \Exception("Change password failed: " . json_encode($goodChange));
+        }
+
+        $oldLogin = callApi('POST', '/api/auth/login', ['login' => $cleanPhone, 'password' => 'InitPass@123']);
+        if ($oldLogin['status'] !== 401) {
+            throw new \Exception("Old password should fail after change-password");
+        }
+        $newLogin = callApi('POST', '/api/auth/login', ['login' => $cleanPhone, 'password' => 'NewPass@456']);
+        if ($newLogin['status'] !== 200) {
+            throw new \Exception("New password login failed after change-password");
+        }
+
+        // 5. Forgot password -> Reset password using 6-digit code
+        $forgotRes = callApi('POST', '/api/auth/forgot-password', ['email' => $lowerEmail]);
+        if ($forgotRes['status'] !== 200) {
+            throw new \Exception("Forgot password failed: " . json_encode($forgotRes));
+        }
+
+        $prt = $db->fetchOne(
+            "SELECT * FROM password_reset_tokens WHERE user_type = 'tenant' AND user_id = ? AND used_at IS NULL ORDER BY id DESC LIMIT 1",
+            [$tid]
+        );
+        if (!$prt) {
+            throw new \Exception("Expected password_reset_tokens row after forgot-password");
+        }
+
+        // Insert deterministic test code hash to verify code-based reset end-to-end
+        $testCode = '654321';
+        $db->execute(
+            "UPDATE password_reset_tokens SET code_hash = ? WHERE id = ?",
+            [hash('sha256', $testCode), (int)$prt['id']]
+        );
+
+        $badReset = callApi('POST', '/api/auth/reset-password', [
+            'email' => $lowerEmail,
+            'code' => '000000',
+            'new_password' => 'ResetPass@789',
+            'confirm_password' => 'ResetPass@789',
+        ]);
+        if ($badReset['status'] !== 422) {
+            throw new \Exception("Expected 422 on wrong reset code, got: " . json_encode($badReset));
+        }
+
+        $goodReset = callApi('POST', '/api/auth/reset-password', [
+            'email' => $lowerEmail,
+            'code' => $testCode,
+            'new_password' => 'ResetPass@789',
+            'confirm_password' => 'ResetPass@789',
+        ]);
+        if ($goodReset['status'] !== 200) {
+            throw new \Exception("Reset password failed: " . json_encode($goodReset));
+        }
+
+        // Reusing same code must fail
+        $reuseReset = callApi('POST', '/api/auth/reset-password', [
+            'email' => $lowerEmail,
+            'code' => $testCode,
+            'new_password' => 'Another@999',
+            'confirm_password' => 'Another@999',
+        ]);
+        if ($reuseReset['status'] !== 422) {
+            throw new \Exception("Expected 422 when reusing spent reset code");
+        }
+
+        $postResetLogin = callApi('POST', '/api/auth/login', ['login' => $lowerEmail, 'password' => 'ResetPass@789']);
+        if ($postResetLogin['status'] !== 200) {
+            throw new \Exception("Login with reset password failed: " . json_encode($postResetLogin));
+        }
+    } finally {
+        \App\Core\RateLimiter::reset($regThrottleKey);
+        $db->execute("DELETE FROM password_reset_tokens WHERE user_type = 'tenant' AND user_id = ?", [$tid]);
+        $db->execute("DELETE FROM api_tokens WHERE tenant_id = ?", [$tid]);
+        $db->execute("DELETE FROM tenant_subscriptions WHERE tenant_id = ?", [$tid]);
+        $db->execute("DELETE FROM tenant_settings WHERE tenant_id = ?", [$tid]);
+        $db->execute("DELETE FROM products WHERE tenant_id = ?", [$tid]);
+        $db->execute("DELETE FROM routes WHERE tenant_id = ?", [$tid]);
+        $db->execute("DELETE FROM tenants WHERE id = ?", [$tid]);
     }
 }, $passed, $failed);
 

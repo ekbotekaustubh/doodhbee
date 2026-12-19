@@ -73,7 +73,13 @@ final class Router
             } else {
                 // API CSRF Protection: If an external HTTP call mutates state via session cookies rather than a Bearer token,
                 // enforce X-CSRF-Token or X-Requested-With header to eliminate Cross-Site Request Forgery.
-                $isPublicAuth = in_array($path, ['/api/auth/login', '/api/auth/register', '/api/admin/auth/login'], true);
+                $isPublicAuth = in_array($path, [
+                    '/api/auth/login',
+                    '/api/auth/register',
+                    '/api/auth/forgot-password',
+                    '/api/auth/reset-password',
+                    '/api/admin/auth/login',
+                ], true);
                 $isPublicWebhook = str_starts_with($path, '/api/webhooks/');
                 if (!$request->isInternal() && !$isPublicAuth && !$isPublicWebhook && !$request->hasBearerToken()) {
                     $hasAntiCsrfHeader = strtolower((string)$request->getHeader('x-requested-with')) === 'xmlhttprequest';

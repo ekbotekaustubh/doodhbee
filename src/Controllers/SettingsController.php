@@ -142,7 +142,45 @@ final class SettingsController
             }
             Auth::flash('success', 'Business profile updated successfully.');
         } else {
-            Auth::flash('error', $res['error'] ?? 'Business name, owner name, and phone cannot be empty.');
+            $errMsg = $res['error'] ?? 'Business name, owner name, and phone cannot be empty.';
+            $details = $res['body']['details'] ?? null;
+            if (is_array($details) && !empty($details)) {
+                $firstDetail = reset($details);
+                if (is_string($firstDetail) && $firstDetail !== '') {
+                    $errMsg = $firstDetail;
+                }
+            }
+            Auth::flash('error', $errMsg);
+        }
+
+        Response::redirect(url('/settings'));
+    }
+
+    public function changePassword(Request $request): void
+    {
+        Auth::requireTenantAdmin();
+        $currentPassword = (string)$request->post('current_password', '');
+        $newPassword = (string)$request->post('new_password', '');
+        $confirmPassword = (string)$request->post('confirm_password', '');
+
+        $res = ApiClient::post('/api/auth/change-password', [
+            'current_password' => $currentPassword,
+            'new_password' => $newPassword,
+            'confirm_password' => $confirmPassword,
+        ]);
+
+        if ($res['success']) {
+            Auth::flash('success', $res['message'] ?? 'Password updated successfully.');
+        } else {
+            $errMsg = $res['error'] ?? 'Failed to change password.';
+            $details = $res['body']['details'] ?? null;
+            if (is_array($details) && !empty($details)) {
+                $firstDetail = reset($details);
+                if (is_string($firstDetail) && $firstDetail !== '') {
+                    $errMsg = $firstDetail;
+                }
+            }
+            Auth::flash('error', $errMsg);
         }
 
         Response::redirect(url('/settings'));

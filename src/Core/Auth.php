@@ -224,6 +224,34 @@ final class Auth
         return true;
     }
 
+    public static function revokeOtherApiTokens(int $tenantId, ?int $userId = null): void
+    {
+        self::resolveApiUser();
+        $db = Database::getInstance();
+        $currentHash = !empty(self::$currentApiToken) ? hash('sha256', self::$currentApiToken) : null;
+
+        if ($userId !== null) {
+            if ($currentHash !== null) {
+                $db->execute("DELETE FROM api_tokens WHERE user_id = ? AND token_hash != ?", [$userId, $currentHash]);
+            } else {
+                $db->execute("DELETE FROM api_tokens WHERE user_id = ?", [$userId]);
+            }
+            return;
+        }
+
+        if ($currentHash !== null) {
+            $db->execute(
+                "DELETE FROM api_tokens WHERE tenant_id = ? AND user_id IS NULL AND token_type = 'tenant' AND token_hash != ?",
+                [$tenantId, $currentHash]
+            );
+        } else {
+            $db->execute(
+                "DELETE FROM api_tokens WHERE tenant_id = ? AND user_id IS NULL AND token_type = 'tenant'",
+                [$tenantId]
+            );
+        }
+    }
+
     public static function tenant(): ?array
     {
         self::resolveApiUser();

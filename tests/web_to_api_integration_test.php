@@ -1144,6 +1144,7 @@ runWebTest("Web PDF Streaming, CSV Downloads, HTMX Swaps, QR Upload Guards & Quo
         'business_name' => 'Web Paywall Dairy',
         'owner_name' => 'Pay Owner',
         'phone' => '9111166666',
+        'email' => 'web_paywall_' . time() . '@test.local',
         'password' => 'secret123',
     ]);
     $pwTid = (int)$freeReg['data']['tenant']['id'];
@@ -1196,6 +1197,120 @@ runWebTest("Web PDF Streaming, CSV Downloads, HTMX Swaps, QR Upload Guards & Quo
     // Restore Tenant 1 session
     Auth::resetApiState();
     $_SESSION['tenant'] = ['id' => 1, 'business_name' => 'Krishna Pure Milk Dairy', 'owner_name' => 'Ramesh Patel', 'phone' => '9876543210', 'status' => 'active', 'role' => 'admin', 'is_owner' => true];
+}, $passed, $failed);
+
+// TEST 15: Web Forgot/Reset Password & Settings Change Password
+runWebTest("AuthController & SettingsController: Forgot/Reset Password & Change Password", function () {
+    $db = \App\Core\Database::getInstance();
+    $authCtrl = new AuthController();
+    $setCtrl = new SettingsController();
+
+    $expectRedirect = static function (callable $fn, string $label): string {
+        try {
+            $fn();
+        } catch (\App\Core\HttpResponseException $e) {
+            return (string)($e->data['redirect'] ?? '');
+        }
+        throw new \Exception("Expected redirect for {$label}");
+    };
+
+    $email = 'web_pw_test_' . time() . '@test.local';
+    $phone = '9555544332';
+    $regRes = \App\Core\ApiClient::post('/api/auth/register', [
+        'business_name' => 'Web PW Dairy',
+        'owner_name' => 'PW Owner',
+        'phone' => $phone,
+        'email' => $email,
+        'password' => 'WebPass@111',
+    ]);
+    $tid = (int)($regRes['data']['tenant']['id'] ?? 0);
+    if ($tid <= 0) {
+        throw new \Exception("Failed to create temp tenant for Web password test");
+    }
+
+    try {
+        Auth::resetApiState();
+        $_SESSION['tenant'] = [
+            'id' => $tid,
+            'business_name' => 'Web PW Dairy',
+            'owner_name' => 'PW Owner',
+            'phone' => $phone,
+            'email' => $email,
+            'status' => 'active',
+            'role' => 'admin',
+            'is_owner' => true,
+        ];
+
+        // Change password via SettingsController
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        $_POST = [
+            'current_password' => 'WebPass@111',
+            'new_password' => 'WebPass@222',
+            'confirm_password' => 'WebPass@222',
+        ];
+        $rChg = $expectRedirect(fn() => $setCtrl->changePassword(new Request()), 'settings changePassword');
+        if (!str_contains($rChg, '/settings')) {
+            throw new \Exception("Expected redirect to /settings after changePassword");
+        }
+
+        // Forgot/Reset password views & actions
+        Auth::resetApiState();
+        unset($_SESSION['tenant']);
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        ob_start();
+        $authCtrl->forgotPasswordView(new Request());
+        $fpHtml = ob_get_clean();
+        $_GET = ['email' => $email];
+        ob_start();
+        $authCtrl->resetPasswordView(new Request());
+        $rpHtml = ob_get_clean();
+        if (!str_contains($fpHtml, 'Forgot Password') || !str_contains($rpHtml, 'Reset Password')) {
+            throw new \Exception("Forgot/Reset password views failed to render");
+        }
+
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        $_POST = ['email' => $email];
+        $expectRedirect(fn() => $authCtrl->forgotPassword(new Request()), 'forgotPassword post');
+
+        $prt = $db->fetchOne("SELECT id FROM password_reset_tokens WHERE user_type = 'tenant' AND user_id = ? AND used_at IS NULL ORDER BY id DESC LIMIT 1", [$tid]);
+        if (!$prt) {
+            throw new \Exception("Missing reset token row after web forgotPassword");
+        }
+        $db->execute("UPDATE password_reset_tokens SET code_hash = ? WHERE id = ?", [hash('sha256', '778899'), (int)$prt['id']]);
+
+        $_POST = [
+            'email' => $email,
+            'code' => '778899',
+            'new_password' => 'WebPass@333',
+            'confirm_password' => 'WebPass@333',
+        ];
+        $rReset = $expectRedirect(fn() => $authCtrl->resetPassword(new Request()), 'resetPassword post');
+        if (!str_contains($rReset, '/login')) {
+            throw new \Exception("Expected redirect to /login after resetPassword");
+        }
+
+        // Login with new password
+        $_POST = ['login' => $phone, 'password' => 'WebPass@333'];
+        $prevErr = error_reporting(0);
+        try {
+            $rLogin = $expectRedirect(fn() => $authCtrl->login(new Request()), 'login after reset');
+        } finally {
+            error_reporting($prevErr);
+        }
+        if (!Auth::isTenant()) {
+            throw new \Exception("Tenant could not log in after web resetPassword");
+        }
+    } finally {
+        $db->execute("DELETE FROM password_reset_tokens WHERE user_type = 'tenant' AND user_id = ?", [$tid]);
+        $db->execute("DELETE FROM api_tokens WHERE tenant_id = ?", [$tid]);
+        $db->execute("DELETE FROM tenant_subscriptions WHERE tenant_id = ?", [$tid]);
+        $db->execute("DELETE FROM tenant_settings WHERE tenant_id = ?", [$tid]);
+        $db->execute("DELETE FROM products WHERE tenant_id = ?", [$tid]);
+        $db->execute("DELETE FROM routes WHERE tenant_id = ?", [$tid]);
+        $db->execute("DELETE FROM tenants WHERE id = ?", [$tid]);
+        Auth::resetApiState();
+        $_SESSION['tenant'] = ['id' => 1, 'business_name' => 'Krishna Pure Milk Dairy', 'owner_name' => 'Ramesh Patel', 'phone' => '9876543210', 'status' => 'active', 'role' => 'admin', 'is_owner' => true];
+    }
 }, $passed, $failed);
 
 echo "\n========================================================\n";
