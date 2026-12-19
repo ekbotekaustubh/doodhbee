@@ -132,6 +132,9 @@ final class DeliveryService
                 return in_array($s['shift'] ?? 'both', ['both', $shift], true);
             });
             if (empty($shiftSubs)) {
+                if (!$hasRecord) {
+                    continue;
+                }
                 $shiftSubs = $custSubs;
             }
 
@@ -461,25 +464,16 @@ final class DeliveryService
 
     public function markAllPendingAsDelivered(int $tenantId, string $date, string $shift): int
     {
-        $pendingCustomers = $this->db->fetchAll(
-            "SELECT c.id 
-             FROM customers c
-             LEFT JOIN customer_leaves cl ON cl.customer_id = c.id 
-                AND cl.tenant_id = c.tenant_id 
-                AND ? BETWEEN cl.start_date AND cl.end_date
-             LEFT JOIN daily_deliveries dd ON dd.customer_id = c.id 
-                AND dd.tenant_id = c.tenant_id 
-                AND dd.delivery_date = ? 
-                AND dd.shift = ?
-             WHERE c.tenant_id = ? AND c.status = 'active' AND cl.id IS NULL AND dd.id IS NULL",
-            [$date, $date, $shift, $tenantId]
-        );
-
+        $sheet = $this->getRunSheet($tenantId, $date, $shift);
         $count = 0;
-        foreach ($pendingCustomers as $pc) {
+
+        foreach ($sheet['items'] as $item) {
+            if (($item['status'] ?? '') !== 'pending') {
+                continue;
+            }
             $this->recordDelivery(
                 $tenantId,
-                (int)$pc['id'],
+                (int)$item['customer_id'],
                 $date,
                 $shift,
                 DeliveryStatus::Delivered->value,
@@ -657,7 +651,7 @@ final class DeliveryService
                             return in_array($s['shift'] ?? 'both', ['both', $sh], true);
                         });
                         if (empty($shiftSubs)) {
-                            $shiftSubs = $custSubs;
+                            continue;
                         }
 
                         $lineItems = [];
@@ -856,7 +850,7 @@ final class DeliveryService
                 $shiftSubs = array_filter($subs, function($s) use ($shift) {
                     return in_array($s['shift'] ?? 'both', ['both', $shift], true);
                 });
-                if (empty($shiftSubs)) {
+                if (empty($shiftSubs) && $hasRecord) {
                     $shiftSubs = $subs;
                 }
 

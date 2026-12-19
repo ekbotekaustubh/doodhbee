@@ -2354,6 +2354,87 @@ runApiTest("API Auth: Compulsory Email, Spam Guard, Login Normalization, Change 
     }
 }, $passed, $failed);
 
+// ==========================================
+// TEST 32: Run-Sheet Strict Shift Filtering (Morning vs Evening vs Both)
+// ==========================================
+runApiTest("API Deliveries: Run-Sheet & Bulk Actions Strictly Filter Customers by Shift", function() use ($db, &$tenantToken) {
+    $mCust = callApi('POST', '/api/customers', [
+        'name' => 'Morning Only Cust',
+        'phone' => '9666600101',
+        'status' => 'active',
+        'subscriptions' => [['product_id' => 1, 'quantity' => 1.0, 'shift' => 'morning']],
+    ], $tenantToken);
+    $eCust = callApi('POST', '/api/customers', [
+        'name' => 'Evening Only Cust',
+        'phone' => '9666600102',
+        'status' => 'active',
+        'subscriptions' => [['product_id' => 1, 'quantity' => 2.0, 'shift' => 'evening']],
+    ], $tenantToken);
+    $bCust = callApi('POST', '/api/customers', [
+        'name' => 'Both Shifts Cust',
+        'phone' => '9666600103',
+        'status' => 'active',
+        'subscriptions' => [['product_id' => 1, 'quantity' => 1.5, 'shift' => 'both']],
+    ], $tenantToken);
+
+    $mId = (int)($mCust['body']['data']['id'] ?? 0);
+    $eId = (int)($eCust['body']['data']['id'] ?? 0);
+    $bId = (int)($bCust['body']['data']['id'] ?? 0);
+    if ($mId <= 0 || $eId <= 0 || $bId <= 0) {
+        throw new \Exception("Failed to create shift test customers");
+    }
+
+    try {
+        $testDate = '2026-12-25';
+        $morningSheet = callApi('GET', "/api/deliveries?date={$testDate}&shift=morning", [], $tenantToken);
+        $eveningSheet = callApi('GET', "/api/deliveries?date={$testDate}&shift=evening", [], $tenantToken);
+
+        $mIds = array_map(fn($it) => (int)$it['customer_id'], $morningSheet['body']['data']['items'] ?? []);
+        $eIds = array_map(fn($it) => (int)$it['customer_id'], $eveningSheet['body']['data']['items'] ?? []);
+
+        if (!in_array($mId, $mIds, true) || in_array($eId, $mIds, true) || !in_array($bId, $mIds, true)) {
+            throw new \Exception("Morning run-sheet shift filter mismatch: mIds=" . json_encode($mIds));
+        }
+        if (in_array($mId, $eIds, true) || !in_array($eId, $eIds, true) || !in_array($bId, $eIds, true)) {
+            throw new \Exception("Evening run-sheet shift filter mismatch: eIds=" . json_encode($eIds));
+        }
+
+        // Bulk deliver morning should NOT create an evening or morning record for evening-only customer
+        $bulkRes = callApi('POST', '/api/deliveries/bulk-deliver', ['date' => $testDate, 'shift' => 'morning'], $tenantToken);
+        if ($bulkRes['status'] !== 200) {
+            throw new \Exception("Bulk deliver morning failed: " . json_encode($bulkRes));
+        }
+        $eOnMorning = $db->fetchOne(
+            "SELECT id FROM daily_deliveries WHERE customer_id = ? AND delivery_date = ? AND shift = 'morning'",
+            [$eId, $testDate]
+        );
+        if ($eOnMorning) {
+            throw new \Exception("Bulk deliver morning incorrectly logged delivery for evening-only customer");
+        }
+
+        // Month fill 'both' should only create morning for morning-only customer
+        $fillM = callApi('POST', '/api/deliveries/month-fill', [
+            'customer_id' => $mId,
+            'year' => 2026,
+            'month' => 12,
+            'shift' => 'both',
+            'overwrite' => true,
+        ], $tenantToken);
+        if ($fillM['status'] !== 200) {
+            throw new \Exception("Month fill failed: " . json_encode($fillM));
+        }
+        $mEveningCount = (int)$db->fetchValue(
+            "SELECT COUNT(*) FROM daily_deliveries WHERE customer_id = ? AND delivery_date BETWEEN '2026-12-01' AND '2026-12-31' AND shift = 'evening'",
+            [$mId]
+        );
+        if ($mEveningCount !== 0) {
+            throw new \Exception("Month fill created {$mEveningCount} evening rows for morning-only customer");
+        }
+    } finally {
+        $db->execute("DELETE FROM customers WHERE id IN (?, ?, ?)", [$mId, $eId, $bId]);
+    }
+}, $passed, $failed);
+
 // Clean up test customer and test product
 if ($newCustomerId > 0) {
     $db->execute("DELETE FROM customers WHERE id = ?", [$newCustomerId]);

@@ -94,7 +94,7 @@ class DatabaseHelper {
     );
   }
 
-  Future<void> upsertDeliveries(List<Map<String, dynamic>> items, String date, String shift) async {
+  Future<void> upsertDeliveries(List<Map<String, dynamic>> items, String date, String shift, {String? route}) async {
     final db = await database;
 
     // Check which customers have pending unflushed outbox entries for this date/shift
@@ -113,10 +113,12 @@ class DatabaseHelper {
     }
 
     final batch = db.batch();
+    final serverCustomerIds = <int>{};
 
     for (var it in items) {
       final customerId = parseInt(it['customer_id']);
       if (customerId <= 0) continue;
+      serverCustomerIds.add(customerId);
 
       // If customer has a pending outbox modification that hasn't synced to server yet, keep the local optimistic state
       if (pendingCustomerIds.contains(customerId)) {
@@ -150,6 +152,21 @@ class DatabaseHelper {
         'synced': 1,
       });
     }
+
+    // Prune stale synced rows for this date/shift (and route) no longer scheduled for this shift
+    final keepIds = <int>{...serverCustomerIds, ...pendingCustomerIds};
+    String pruneWhere = 'delivery_date = ? AND shift = ? AND synced = 1';
+    final pruneArgs = <dynamic>[date, shift];
+    if (route != null && route.isNotEmpty) {
+      pruneWhere += ' AND route_name = ?';
+      pruneArgs.add(route);
+    }
+    if (keepIds.isNotEmpty) {
+      final placeholders = List.filled(keepIds.length, '?').join(', ');
+      pruneWhere += ' AND customer_id NOT IN ($placeholders)';
+      pruneArgs.addAll(keepIds);
+    }
+    batch.delete('deliveries', where: pruneWhere, whereArgs: pruneArgs);
 
     await batch.commit(noResult: true);
   }

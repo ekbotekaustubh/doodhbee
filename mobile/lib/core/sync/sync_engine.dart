@@ -175,7 +175,7 @@ class SyncEngine {
 
       if (res.success && res.data != null) {
         final items = List<Map<String, dynamic>>.from(res.data['items'] ?? []);
-        await _db.upsertDeliveries(items, date, shift);
+        await _db.upsertDeliveries(items, date, shift, route: route);
       }
     }
 
