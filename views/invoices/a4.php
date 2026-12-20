@@ -146,8 +146,7 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
     }
     .text-emerald { color: #047857; font-weight: bold; }
     .text-rose { color: #be123c; font-weight: bold; }
-    .text-amber { color: #b45309; font-weight: bold; }
-    .text-slate { color: #475569; }
+    .text-slate { color: #334155; font-weight: bold; }
 
     /* Line Items Table */
     .items-table {
@@ -322,7 +321,7 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
                             <td>✗ Missed / Skipped Days:</td>
                             <td style="text-align: right;"><?= $breakdown['skipped_days'] ?? 0 ?> Days (0.00 L billed)</td>
                         </tr>
-                        <tr class="text-amber">
+                        <tr class="text-slate">
                             <td>• Vacation Leave Days:</td>
                             <td style="text-align: right;"><?= $breakdown['leave_days'] ?? 0 ?> Days (0.00 L billed)</td>
                         </tr>
@@ -442,7 +441,7 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
         <div style="margin-bottom: 8px;">
             <div class="matrix-title">
                 Daily Delivery Matrix & Verification (<?= date('F Y', mktime(0, 0, 0, (int)$invoice['billing_month'], 10, (int)$invoice['billing_year'])) ?>)
-                <span class="matrix-sub">• <span style="color: #047857; font-weight: bold;">Delivered</span> • <span style="color: #be123c; font-weight: bold;">Skipped (0.0 L)</span> • <span style="color: #b45309; font-weight: bold;">Leave (0.0 L)</span></span>
+                <span class="matrix-sub">• <span style="color: #047857; font-weight: bold;">Delivered</span> • <span style="color: #be123c; font-weight: bold;">Skipped (0.0 L)</span> • <span style="color: #334155; font-weight: bold;">Leave (0.0 L)</span></span>
             </div>
             
             <table class="matrix-table">
@@ -471,11 +470,12 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
                         $st = $cell['status'] ?? 'unrecorded';
                         $q = (float)($cell['quantity'] ?? 0);
 
-                        $bg = $st === 'delivered' ? '#ecfdf5' : ($st === 'skipped' ? '#fff1f2' : ($st === 'leave' ? '#fef3c7' : '#ffffff'));
-                        $dayColor = $st === 'leave' ? '#92400e' : ($st === 'skipped' ? '#9f1239' : '#475569');
-                        $qtyColor = $st === 'delivered' ? '#047857' : ($st === 'skipped' ? '#be123c' : ($st === 'leave' ? '#b45309' : '#64748b'));
+                        $bg = $st === 'delivered' ? '#ecfdf5' : ($st === 'skipped' ? '#fff1f2' : ($st === 'leave' ? '#e2e8f0' : '#ffffff'));
+                        $borderStyle = $st === 'leave' ? ' border: 1px solid #94a3b8;' : '';
+                        $dayColor = $st === 'leave' ? '#1e293b' : ($st === 'skipped' ? '#9f1239' : '#475569');
+                        $qtyColor = $st === 'delivered' ? '#047857' : ($st === 'skipped' ? '#be123c' : ($st === 'leave' ? '#334155' : '#64748b'));
 
-                        echo "<td style=\"background-color: {$bg};\">";
+                        echo "<td style=\"background-color: {$bg};{$borderStyle}\">";
                         echo "<div style=\"font-size: 7.5px; font-weight: bold; color: {$dayColor};\">{$d}</div>";
                         if ($st === 'delivered') {
                             echo "<div style=\"font-size: 8px; font-weight: bold; color: {$qtyColor}; line-height: 1.05;\">" . number_format($q, 1) . " L</div>";

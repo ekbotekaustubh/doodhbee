@@ -2478,13 +2478,17 @@ runApiTest("API Public Bill PDF Fallback & publicWebUrl (/api/bill/{id}/pdf)", f
         throw new \Exception("Legacy /api/bill/{$invId}/pdf fallback failed: status=" . Response::getStatusCode() . " body=" . $out);
     }
 
-    // 3. Invoice A4 PDF template marks leave days with 0.0 L + LEAVE in amber (#fef3c7 / #b45309)
+    // 3. Invoice A4 PDF template marks leave days with 0.0 L + LEAVE in visible gray (#e2e8f0) even if mixed with 0.0 delivered shift
     $matrixData = buildCalendarMatrix([
         'itemized_deliveries' => [
             ['date' => '2026-12-05', 'shift' => 'morning', 'status' => 'leave', 'quantity' => 0.0, 'notes' => 'Vacation'],
+            ['date' => '2026-12-05', 'shift' => 'evening', 'status' => 'delivered', 'quantity' => 0.0, 'notes' => ''],
         ],
         'days_in_month' => 31,
     ], 2026, 12);
+    if (($matrixData['matrix'][5]['status'] ?? '') !== 'leave') {
+        throw new \Exception("Expected 0.0L delivered + leave day to resolve to 'leave', got: " . json_encode($matrixData['matrix'][5] ?? null));
+    }
     $a4Html = \App\Core\View::renderPartial('invoices/a4', [
         'invoice' => [
             'id' => $invId,
@@ -2517,8 +2521,8 @@ runApiTest("API Public Bill PDF Fallback & publicWebUrl (/api/bill/{id}/pdf)", f
         'settings' => [],
         'isPdf' => true,
     ]);
-    if (!str_contains($a4Html, '#fef3c7') || !str_contains($a4Html, '0.0 L') || !str_contains($a4Html, 'LEAVE')) {
-        throw new \Exception("A4 PDF calendar did not render highlighted 0.0 L LEAVE cell");
+    if (!str_contains($a4Html, '#e2e8f0') || !str_contains($a4Html, '0.0 L') || !str_contains($a4Html, 'LEAVE')) {
+        throw new \Exception("A4 PDF calendar did not render highlighted 0.0 L LEAVE cell in gray (#e2e8f0)");
     }
 }, $passed, $failed);
 

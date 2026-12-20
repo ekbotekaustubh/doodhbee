@@ -263,13 +263,13 @@ function buildCalendarMatrix(array $breakdown, int $year, int $month): array
                 }
             }
 
-            if ($hasDelivered) {
+            if ($hasDelivered && $dayQty > 0.0) {
                 $dayStatus = 'delivered';
-            } elseif ($hasSkipped) {
-                $dayStatus = 'skipped';
-                $dayQty = 0.0;
             } elseif ($hasLeave) {
                 $dayStatus = 'leave';
+                $dayQty = 0.0;
+            } elseif ($hasSkipped || $hasDelivered) {
+                $dayStatus = 'skipped';
                 $dayQty = 0.0;
             }
         }
