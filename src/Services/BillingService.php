@@ -67,6 +67,7 @@ final class BillingService
         // Analyze deliveries
         $totalUnits = 0.0;
         $deliveredDaysSet = [];
+        $recordedDatesSet = [];
         $deliveredCount = 0;
         $skippedCount = 0;
         $leaveCount = 0;
@@ -76,6 +77,7 @@ final class BillingService
             $status = $del['status'];
             $qty = (float)$del['quantity'];
             $date = $del['delivery_date'];
+            $recordedDatesSet[$date] = true;
 
             if ($status === 'delivered') {
                 $deliveredCount++;
@@ -95,6 +97,38 @@ final class BillingService
                 'amount' => round($qty * $customerRate, 2),
                 'notes' => $del['notes'] ?? '',
             ];
+        }
+
+        // Also include scheduled vacation dates from customer_leaves not yet logged in daily_deliveries
+        $scheduledLeaves = $this->db->fetchAll(
+            "SELECT start_date, end_date, reason
+             FROM customer_leaves
+             WHERE tenant_id = ? AND customer_id = ? AND start_date <= ? AND end_date >= ?",
+            [$tenantId, $customerId, $endDate, $startDate]
+        );
+        if (!empty($scheduledLeaves)) {
+            for ($day = 1; $day <= $daysInMonth; $day++) {
+                $dStr = sprintf('%04d-%02d-%02d', $year, $month, $day);
+                if (isset($recordedDatesSet[$dStr])) {
+                    continue;
+                }
+                foreach ($scheduledLeaves as $lv) {
+                    if ($dStr >= $lv['start_date'] && $dStr <= $lv['end_date']) {
+                        $leaveCount++;
+                        $recordedDatesSet[$dStr] = true;
+                        $itemizedDeliveries[] = [
+                            'date' => $dStr,
+                            'shift' => 'morning',
+                            'status' => 'leave',
+                            'quantity' => 0.0,
+                            'amount' => 0.0,
+                            'notes' => (string)($lv['reason'] ?: 'Scheduled Leave'),
+                        ];
+                        break;
+                    }
+                }
+            }
+            usort($itemizedDeliveries, static fn(array $a, array $b): int => strcmp($a['date'], $b['date']));
         }
 
         $distinctDeliveredDays = count($deliveredDaysSet);

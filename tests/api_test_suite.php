@@ -2477,6 +2477,49 @@ runApiTest("API Public Bill PDF Fallback & publicWebUrl (/api/bill/{id}/pdf)", f
     if (Response::getStatusCode() !== 403 || !str_contains($out, 'Invalid or expired bill token')) {
         throw new \Exception("Legacy /api/bill/{$invId}/pdf fallback failed: status=" . Response::getStatusCode() . " body=" . $out);
     }
+
+    // 3. Invoice A4 PDF template marks leave days with 0.0 L + LEAVE in amber (#fef3c7 / #b45309)
+    $matrixData = buildCalendarMatrix([
+        'itemized_deliveries' => [
+            ['date' => '2026-12-05', 'shift' => 'morning', 'status' => 'leave', 'quantity' => 0.0, 'notes' => 'Vacation'],
+        ],
+        'days_in_month' => 31,
+    ], 2026, 12);
+    $a4Html = \App\Core\View::renderPartial('invoices/a4', [
+        'invoice' => [
+            'id' => $invId,
+            'billing_month' => 12,
+            'billing_year' => 2026,
+            'total_units' => 1.0,
+            'milk_subtotal' => 60.0,
+            'additional_charges_total' => 0.0,
+            'tax_amount' => 0.0,
+            'previous_balance' => 0.0,
+            'final_amount' => 60.0,
+            'payment_status' => 'unpaid',
+            'generated_at' => '2026-12-20 10:00:00',
+            'customer_name' => 'Leave Cal Test',
+            'customer_phone' => '9000000000',
+            'customer_address' => 'Test',
+            'route_name' => 'Main Route',
+            'milk_types' => 'cow',
+        ],
+        'breakdown' => [
+            'calendar_matrix' => $matrixData['matrix'],
+            'first_day_of_week' => $matrixData['first_day_of_week'],
+            'days_in_month' => 31,
+            'leave_days' => 1,
+            'delivered_days' => 0,
+            'skipped_days' => 0,
+        ],
+        'summary' => ['paid_amount' => 0.0, 'balance_due' => 60.0],
+        'tenant' => ['business_name' => 'Test Dairy', 'owner_name' => 'Test Owner', 'phone' => '9876543210'],
+        'settings' => [],
+        'isPdf' => true,
+    ]);
+    if (!str_contains($a4Html, '#fef3c7') || !str_contains($a4Html, '0.0 L') || !str_contains($a4Html, 'LEAVE')) {
+        throw new \Exception("A4 PDF calendar did not render highlighted 0.0 L LEAVE cell");
+    }
 }, $passed, $failed);
 
 // Clean up test customer and test product

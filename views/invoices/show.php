@@ -359,8 +359,8 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
                 <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-50 text-rose-800 border border-rose-200 font-bold text-[11px]">
                     <span class="w-2 h-2 rounded-full bg-rose-500"></span> Skipped / Missed
                 </span>
-                <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 font-bold text-[11px]">
-                    <span class="w-2 h-2 rounded-full bg-slate-500"></span> Leave (0L)
+                <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-300 font-bold text-[11px]">
+                    <span class="w-2 h-2 rounded-full bg-amber-500"></span> Leave (0.0 L)
                 </span>
             </div>
         </div>
@@ -404,7 +404,7 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
                             $cellBg = match($st) {
                                 'delivered' => 'bg-emerald-50/70 border-emerald-300 hover:bg-emerald-100/60',
                                 'skipped' => 'bg-rose-50/70 border-rose-300 hover:bg-rose-100/60',
-                                'leave' => 'bg-slate-100 border-slate-300 hover:bg-slate-200/60',
+                                'leave' => 'bg-amber-50 border-amber-300 hover:bg-amber-100/60',
                                 default => 'bg-white border-slate-200',
                             };
                             ?>
@@ -429,10 +429,10 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
                                         </div>
                                         <div class="text-[9px] font-bold text-rose-600 uppercase">Skipped</div>
                                     <?php elseif ($st === 'leave'): ?>
-                                        <div class="text-[11px] font-black text-slate-600">
+                                        <div class="text-[11px] font-black text-amber-800">
                                             0.0 L
                                         </div>
-                                        <div class="text-[9px] font-bold text-slate-500 uppercase">Leave</div>
+                                        <div class="text-[9px] font-bold text-amber-700 uppercase">Leave</div>
                                     <?php else: ?>
                                         <div class="text-xs text-slate-300 font-bold">-</div>
                                     <?php endif; ?>
