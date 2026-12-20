@@ -64,16 +64,7 @@ final class WhatsAppService
     public static function getPublicPdfUrl(int $invoiceId, int $tenantId): string
     {
         $token = self::generateInvoiceToken($invoiceId, $tenantId);
-        $baseUrl = rtrim((string)Env::get('APP_URL', 'http://localhost/doodhbee'), '/');
-
-        $parsed = parse_url($baseUrl);
-        $scheme = $parsed['scheme'] ?? 'http';
-        $host = $parsed['host'] ?? 'localhost';
-        $port = isset($parsed['port']) ? ':' . $parsed['port'] : '';
-        $origin = "{$scheme}://{$host}{$port}";
-
-        $path = url("/bill/{$invoiceId}/pdf");
-        return "{$origin}{$path}?token={$token}";
+        return publicWebUrl("/bill/{$invoiceId}/pdf") . "?token={$token}";
     }
 
     /**

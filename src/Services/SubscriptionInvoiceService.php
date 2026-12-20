@@ -36,16 +36,7 @@ final class SubscriptionInvoiceService
     public static function getPublicPdfUrl(int $invoiceId, int $tenantId): string
     {
         $token = self::generateToken($invoiceId, $tenantId);
-        $baseUrl = rtrim((string)Env::get('APP_URL', 'http://localhost/doodhbee'), '/');
-
-        $parsed = parse_url($baseUrl);
-        $scheme = $parsed['scheme'] ?? 'http';
-        $host = $parsed['host'] ?? 'localhost';
-        $port = isset($parsed['port']) ? ':' . $parsed['port'] : '';
-        $origin = "{$scheme}://{$host}{$port}";
-
-        $path = url("/subscription-invoice/{$invoiceId}/pdf");
-        return "{$origin}{$path}?token={$token}";
+        return publicWebUrl("/subscription-invoice/{$invoiceId}/pdf") . "?token={$token}";
     }
 
     public function generateInvoice(int $tenantId, array $data): array

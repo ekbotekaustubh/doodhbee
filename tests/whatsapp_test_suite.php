@@ -225,10 +225,20 @@ runTest("Public Bill Token Generator & Anti-Tamper Verification", function() use
         throw new \Exception("Security check failed: Token should not match a different invoice ID");
     }
 
-    // Public URL format check
-    $publicUrl = WhatsAppService::getPublicPdfUrl($invId, $tenantId);
-    if (!str_contains($publicUrl, "/bill/{$invId}/pdf?token={$token}")) {
-        throw new \Exception("Public PDF URL is malformed: {$publicUrl}");
+    // Public URL format check (must never leak /api/index.php even when called via /api/index.php)
+    $prevScript = $_SERVER['SCRIPT_NAME'] ?? null;
+    $_SERVER['SCRIPT_NAME'] = '/api/index.php';
+    try {
+        $publicUrl = WhatsAppService::getPublicPdfUrl($invId, $tenantId);
+        if (!str_contains($publicUrl, "/bill/{$invId}/pdf?token={$token}") || str_contains($publicUrl, '/api/')) {
+            throw new \Exception("Public PDF URL is malformed or leaked /api/: {$publicUrl}");
+        }
+    } finally {
+        if ($prevScript === null) {
+            unset($_SERVER['SCRIPT_NAME']);
+        } else {
+            $_SERVER['SCRIPT_NAME'] = $prevScript;
+        }
     }
 }, $passed, $failed);
 

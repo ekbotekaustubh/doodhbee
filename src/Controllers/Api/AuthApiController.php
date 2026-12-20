@@ -464,8 +464,7 @@ final class AuthApiController extends ApiBaseController
                 );
             });
 
-            $baseUrl = rtrim((string)Env::get('APP_URL', 'https://www.doodhbee.com'), '/');
-            $resetLink = $baseUrl . '/reset-password?token=' . urlencode($plainToken) . '&email=' . urlencode($targetEmail);
+            $resetLink = publicWebUrl('/reset-password') . '?token=' . urlencode($plainToken) . '&email=' . urlencode($targetEmail);
 
             $safeName = htmlspecialchars($targetName, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
             $safeCode = htmlspecialchars($plainCode, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');

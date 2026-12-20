@@ -61,6 +61,21 @@ function url(string $path = '/'): string
     return ($base === '' ? '' : $base) . $cleanPath;
 }
 
+/**
+ * Build an absolute public Web URL from APP_URL, independent of whether
+ * the current request entered through /api/index.php or root index.php.
+ */
+function publicWebUrl(string $path = '/'): string
+{
+    $baseUrl = rtrim((string)Env::get('APP_URL', 'http://localhost/doodhbee'), '/');
+    $baseUrl = preg_replace('#/api(/index\.php)?$#i', '', $baseUrl) ?? $baseUrl;
+    $useIndex = filter_var(Env::get('APP_USE_INDEX_IN_URL', false), FILTER_VALIDATE_BOOLEAN)
+        && !filter_var(Env::get('APP_REWRITE_ENABLED', false), FILTER_VALIDATE_BOOLEAN);
+    $cleanPath = '/' . ltrim($path, '/');
+    $indexPrefix = ($useIndex && !str_ends_with($baseUrl, '/index.php')) ? '/index.php' : '';
+    return $baseUrl . $indexPrefix . ($cleanPath === '/' ? '' : $cleanPath);
+}
+
 function asset(string $path): string
 {
     static $baseDir = null;

@@ -2435,6 +2435,50 @@ runApiTest("API Deliveries: Run-Sheet & Bulk Actions Strictly Filter Customers b
     }
 }, $passed, $failed);
 
+// ==========================================
+// TEST 33: Public Bill PDF Link via API Gateway Fallback (/api/bill/{id}/pdf) & publicWebUrl
+// ==========================================
+runApiTest("API Public Bill PDF Fallback & publicWebUrl (/api/bill/{id}/pdf)", function() use ($db) {
+    $inv = $db->fetchOne("SELECT id, tenant_id FROM invoices WHERE tenant_id = 1 LIMIT 1");
+    if (!$inv) {
+        throw new \Exception("No seed invoice found for tenant 1");
+    }
+    $invId = (int)$inv['id'];
+    $tenantId = (int)$inv['tenant_id'];
+
+    // 1. publicWebUrl must never include /api/ when called from /api/index.php
+    $prevScript = $_SERVER['SCRIPT_NAME'] ?? null;
+    $_SERVER['SCRIPT_NAME'] = '/api/index.php';
+    try {
+        $pdfUrl = \App\Services\WhatsAppService::getPublicPdfUrl($invId, $tenantId);
+        if (str_contains($pdfUrl, '/api/') || !str_contains($pdfUrl, "/bill/{$invId}/pdf?token=")) {
+            throw new \Exception("Unexpected public PDF URL: {$pdfUrl}");
+        }
+    } finally {
+        if ($prevScript === null) unset($_SERVER['SCRIPT_NAME']); else $_SERVER['SCRIPT_NAME'] = $prevScript;
+    }
+
+    // 2. Legacy /api/bill/{id}/pdf fallback routes to InvoiceController::publicPdf (403 on bad token, not 404)
+    $_SERVER['REQUEST_METHOD'] = 'GET';
+    $_SERVER['REQUEST_URI'] = "/api/bill/{$invId}/pdf?token=invalidtoken12345678901234567890";
+    $_SERVER['SCRIPT_NAME'] = '/api/index.php';
+    $_GET = ['token' => 'invalidtoken12345678901234567890'];
+    $_POST = [];
+    unset($_SERVER['HTTP_AUTHORIZATION'], $_SERVER['REDIRECT_HTTP_AUTHORIZATION']);
+    Auth::resetApiState();
+    $r = new Router();
+    $apiRoutes = require __DIR__ . '/../routes_api.php';
+    $apiRoutes($r);
+    ob_start();
+    try {
+        $r->dispatch(new Request());
+    } catch (\App\Core\HttpResponseException) {}
+    $out = ob_get_clean();
+    if (Response::getStatusCode() !== 403 || !str_contains($out, 'Invalid or expired bill token')) {
+        throw new \Exception("Legacy /api/bill/{$invId}/pdf fallback failed: status=" . Response::getStatusCode() . " body=" . $out);
+    }
+}, $passed, $failed);
+
 // Clean up test customer and test product
 if ($newCustomerId > 0) {
     $db->execute("DELETE FROM customers WHERE id = ?", [$newCustomerId]);

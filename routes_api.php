@@ -138,6 +138,8 @@ return function (Router $router): void {
     $router->get('/api/invoices/whatsapp-queue', [InvoiceApiController::class, 'queueStats'], ['api.tenant']);
     $router->post('/api/invoices/whatsapp-queue/{id}/retry', [InvoiceApiController::class, 'retryWhatsApp'], ['api.tenant']);
     $router->get('/api/public/invoices/{id}', [InvoiceApiController::class, 'publicShow']);
+    $router->get('/api/bill/{id}/pdf', [\App\Controllers\InvoiceController::class, 'publicPdf']);
+    $router->get('/api/subscription-invoice/{id}/pdf', [\App\Controllers\SettingsController::class, 'publicSubscriptionInvoicePdf']);
 
     // 8. Payments & Ledger
     $router->get('/api/invoices/{id}/payments', [PaymentApiController::class, 'invoicePayments'], ['api.tenant']);
