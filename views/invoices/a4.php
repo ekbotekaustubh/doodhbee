@@ -469,6 +469,10 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
                         $cell = $matrix[$d] ?? ['quantity' => 0.0, 'status' => 'unrecorded'];
                         $st = $cell['status'] ?? 'unrecorded';
                         $q = (float)($cell['quantity'] ?? 0);
+                        if ($st === 'delivered' && $q <= 0.0) {
+                            $cellNotes = strtolower((string)($cell['notes'] ?? ''));
+                            $st = (str_contains($cellNotes, 'leave') || str_contains($cellNotes, 'vacation')) ? 'leave' : 'skipped';
+                        }
 
                         $bg = $st === 'delivered' ? '#ecfdf5' : ($st === 'skipped' ? '#fff1f2' : ($st === 'leave' ? '#e2e8f0' : '#ffffff'));
                         $borderStyle = $st === 'leave' ? ' border: 1px solid #94a3b8;' : '';

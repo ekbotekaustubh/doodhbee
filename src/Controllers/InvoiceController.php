@@ -432,8 +432,13 @@ final class InvoiceController
 
     private function ensureBreakdownMatrix(array $breakdown, array $invoice): array
     {
-        if (empty($breakdown['calendar_matrix']) && function_exists('buildCalendarMatrix')) {
-            $matrixData = buildCalendarMatrix($breakdown, (int)($invoice['billing_year'] ?? date('Y')), (int)($invoice['billing_month'] ?? date('m')));
+        if (function_exists('buildCalendarMatrix') && (empty($breakdown['calendar_matrix']) || !empty($breakdown['itemized_deliveries']))) {
+            $matrixInput = $breakdown;
+            if (!empty($breakdown['itemized_deliveries'])) {
+                // Recompute from itemized_deliveries so older cached matrices pick up leave/skip fixes
+                unset($matrixInput['calendar_matrix']);
+            }
+            $matrixData = buildCalendarMatrix($matrixInput, (int)($invoice['billing_year'] ?? date('Y')), (int)($invoice['billing_month'] ?? date('m')));
             $breakdown['calendar_matrix'] = $matrixData['matrix'] ?? [];
             $breakdown['first_day_of_week'] = $matrixData['first_day_of_week'] ?? 1;
             $breakdown['days_in_month'] = $matrixData['days_in_month'] ?? 30;

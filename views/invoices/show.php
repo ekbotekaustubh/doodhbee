@@ -399,6 +399,10 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
                             <?php
                             $st = $cell['status'] ?? 'unrecorded';
                             $qty = (float)($cell['quantity'] ?? 0);
+                            if ($st === 'delivered' && $qty <= 0.0) {
+                                $cellNotes = strtolower((string)($cell['notes'] ?? ''));
+                                $st = (str_contains($cellNotes, 'leave') || str_contains($cellNotes, 'vacation')) ? 'leave' : 'skipped';
+                            }
                             $isWeekend = !empty($cell['is_weekend']);
                             
                             $cellBg = match($st) {

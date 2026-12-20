@@ -2524,6 +2524,24 @@ runApiTest("API Public Bill PDF Fallback & publicWebUrl (/api/bill/{id}/pdf)", f
     if (!str_contains($a4Html, '#e2e8f0') || !str_contains($a4Html, '0.0 L') || !str_contains($a4Html, 'LEAVE')) {
         throw new \Exception("A4 PDF calendar did not render highlighted 0.0 L LEAVE cell in gray (#e2e8f0)");
     }
+
+    // 4. Stale cached breakdown_json with 0.0L delivered + leave itemized_deliveries must still render gray LEAVE
+    $ctrlRef = new \ReflectionMethod(\App\Controllers\InvoiceController::class, 'ensureBreakdownMatrix');
+    $ctrlRef->setAccessible(true);
+    $rebuilt = $ctrlRef->invoke(new \App\Controllers\InvoiceController(), [
+        'calendar_matrix' => [
+            5 => ['day' => 5, 'date' => '2026-12-05', 'status' => 'delivered', 'quantity' => 0.0],
+        ],
+        'first_day_of_week' => 2,
+        'days_in_month' => 31,
+        'itemized_deliveries' => [
+            ['date' => '2026-12-05', 'shift' => 'morning', 'status' => 'leave', 'quantity' => 0.0, 'notes' => 'Vacation'],
+            ['date' => '2026-12-05', 'shift' => 'evening', 'status' => 'delivered', 'quantity' => 0.0, 'notes' => ''],
+        ],
+    ], ['billing_year' => 2026, 'billing_month' => 12]);
+    if (($rebuilt['calendar_matrix'][5]['status'] ?? '') !== 'leave') {
+        throw new \Exception("ensureBreakdownMatrix did not rebuild stale cached 0.0L delivered cell to leave");
+    }
 }, $passed, $failed);
 
 // Clean up test customer and test product
