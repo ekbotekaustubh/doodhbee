@@ -443,6 +443,19 @@ final class InvoiceController
             $breakdown['first_day_of_week'] = $matrixData['first_day_of_week'] ?? 1;
             $breakdown['days_in_month'] = $matrixData['days_in_month'] ?? 30;
         }
+
+        // Normalize day counters from the unique-date calendar matrix so previously generated
+        // invoices (which cached shift counts under *_days) always show true calendar days.
+        if (function_exists('summarizeCalendarMatrixDays') && !empty($breakdown['calendar_matrix']) && is_array($breakdown['calendar_matrix'])) {
+            $dayCounts = summarizeCalendarMatrixDays($breakdown['calendar_matrix']);
+            $breakdown['delivered_days'] = $dayCounts['delivered_days'];
+            $breakdown['distinct_delivered_days'] = $dayCounts['delivered_days'];
+            $breakdown['skipped_days'] = $dayCounts['skipped_days'];
+            $breakdown['leave_days'] = $dayCounts['leave_days'];
+        } elseif (isset($breakdown['distinct_delivered_days'])) {
+            $breakdown['delivered_days'] = (int)$breakdown['distinct_delivered_days'];
+        }
+
         return $breakdown;
     }
 }

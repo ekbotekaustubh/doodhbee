@@ -293,3 +293,44 @@ function buildCalendarMatrix(array $breakdown, int $year, int $month): array
         'days_in_month' => $daysInMonth,
     ];
 }
+
+/**
+ * Summarize unique calendar-day counts from a monthly calendar matrix so
+ * delivered_days, skipped_days, and leave_days always reflect unique dates
+ * (never shift-row counts) and match the rendered calendar.
+ *
+ * @param array<int|string, array<string, mixed>> $matrix
+ * @return array{delivered_days: int, skipped_days: int, leave_days: int}
+ */
+function summarizeCalendarMatrixDays(array $matrix): array
+{
+    $delivered = 0;
+    $skipped = 0;
+    $leave = 0;
+
+    foreach ($matrix as $cell) {
+        if (!is_array($cell)) {
+            continue;
+        }
+        $st = (string)($cell['status'] ?? 'unrecorded');
+        $qty = (float)($cell['quantity'] ?? 0.0);
+        if ($st === 'delivered' && $qty <= 0.0) {
+            $cellNotes = strtolower((string)($cell['notes'] ?? ''));
+            $st = (str_contains($cellNotes, 'leave') || str_contains($cellNotes, 'vacation')) ? 'leave' : 'skipped';
+        }
+
+        if ($st === 'delivered') {
+            $delivered++;
+        } elseif ($st === 'skipped') {
+            $skipped++;
+        } elseif ($st === 'leave') {
+            $leave++;
+        }
+    }
+
+    return [
+        'delivered_days' => $delivered,
+        'skipped_days' => $skipped,
+        'leave_days' => $leave,
+    ];
+}

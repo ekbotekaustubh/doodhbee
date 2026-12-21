@@ -141,6 +141,9 @@ final class InvoiceApiController extends ApiBaseController
         $invoice['payment_status'] = $summary['payment_status'];
 
         $breakdown = !empty($invoice['breakdown_json']) ? json_decode((string)$invoice['breakdown_json'], true) : null;
+        if (is_array($breakdown)) {
+            $breakdown = $this->normalizeBreakdownDayCounts($breakdown, (int)$invoice['billing_year'], (int)$invoice['billing_month']);
+        }
         unset($invoice['breakdown_json']);
 
         $settings = $this->db->fetchOne(
@@ -343,6 +346,9 @@ final class InvoiceApiController extends ApiBaseController
         $tenant = $this->db->fetchOne("SELECT * FROM tenants WHERE id = ?", [$tenantId]) ?? [];
         $settings = $this->db->fetchOne("SELECT * FROM tenant_settings WHERE tenant_id = ?", [$tenantId]) ?? [];
         $breakdown = !empty($invoice['breakdown_json']) ? json_decode((string)$invoice['breakdown_json'], true) : [];
+        if (is_array($breakdown)) {
+            $breakdown = $this->normalizeBreakdownDayCounts($breakdown, (int)$invoice['billing_year'], (int)$invoice['billing_month']);
+        }
 
         $this->jsonSuccess([
             'invoice' => $invoice,
@@ -351,6 +357,32 @@ final class InvoiceApiController extends ApiBaseController
             'settings' => $settings,
             'breakdown' => $breakdown,
         ]);
+    }
+
+    private function normalizeBreakdownDayCounts(array $breakdown, int $year, int $month): array
+    {
+        if (function_exists('buildCalendarMatrix') && (empty($breakdown['calendar_matrix']) || !empty($breakdown['itemized_deliveries']))) {
+            $matrixInput = $breakdown;
+            if (!empty($breakdown['itemized_deliveries'])) {
+                unset($matrixInput['calendar_matrix']);
+            }
+            $matrixData = buildCalendarMatrix($matrixInput, $year, $month);
+            $breakdown['calendar_matrix'] = $matrixData['matrix'] ?? [];
+            $breakdown['first_day_of_week'] = $matrixData['first_day_of_week'] ?? 1;
+            $breakdown['days_in_month'] = $matrixData['days_in_month'] ?? 30;
+        }
+
+        if (function_exists('summarizeCalendarMatrixDays') && !empty($breakdown['calendar_matrix']) && is_array($breakdown['calendar_matrix'])) {
+            $dayCounts = summarizeCalendarMatrixDays($breakdown['calendar_matrix']);
+            $breakdown['delivered_days'] = $dayCounts['delivered_days'];
+            $breakdown['distinct_delivered_days'] = $dayCounts['delivered_days'];
+            $breakdown['skipped_days'] = $dayCounts['skipped_days'];
+            $breakdown['leave_days'] = $dayCounts['leave_days'];
+        } elseif (isset($breakdown['distinct_delivered_days'])) {
+            $breakdown['delivered_days'] = (int)$breakdown['distinct_delivered_days'];
+        }
+
+        return $breakdown;
     }
 
     private function assertInvoiceRiderRoute(int $tenantId, int $invoiceId): void

@@ -82,7 +82,9 @@ final class BillingService
             if ($status === 'delivered') {
                 $deliveredCount++;
                 $totalUnits += $qty;
-                $deliveredDaysSet[$date] = true;
+                if ($qty > 0.0) {
+                    $deliveredDaysSet[$date] = true;
+                }
             } elseif ($status === 'skipped') {
                 $skippedCount++;
             } elseif ($status === 'leave') {
@@ -334,6 +336,7 @@ final class BillingService
             'itemized_deliveries' => $itemizedDeliveries,
             'days_in_month' => $daysInMonth,
         ], $year, $month);
+        $dayCounts = summarizeCalendarMatrixDays($matrixData['matrix']);
 
         return [
             'tenant_id' => $tenantId,
@@ -345,10 +348,13 @@ final class BillingService
             'start_date' => $startDate,
             'end_date' => $endDate,
             'days_in_month' => $daysInMonth,
-            'delivered_days' => $deliveredCount,
+            'delivered_days' => $dayCounts['delivered_days'],
             'distinct_delivered_days' => $distinctDeliveredDays,
-            'skipped_days' => $skippedCount,
-            'leave_days' => $leaveCount,
+            'skipped_days' => $dayCounts['skipped_days'],
+            'leave_days' => $dayCounts['leave_days'],
+            'delivered_shifts' => $deliveredCount,
+            'skipped_shifts' => $skippedCount,
+            'leave_shifts' => $leaveCount,
             'total_units' => round($totalUnits, 2),
             'customer_rate' => $customerRate,
             'milk_subtotal' => $milkSubtotal,

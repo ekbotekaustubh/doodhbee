@@ -2542,6 +2542,36 @@ runApiTest("API Public Bill PDF Fallback & publicWebUrl (/api/bill/{id}/pdf)", f
     if (($rebuilt['calendar_matrix'][5]['status'] ?? '') !== 'leave') {
         throw new \Exception("ensureBreakdownMatrix did not rebuild stale cached 0.0L delivered cell to leave");
     }
+    if (($rebuilt['delivered_days'] ?? -1) !== 0 || ($rebuilt['leave_days'] ?? -1) !== 1 || ($rebuilt['skipped_days'] ?? -1) !== 0) {
+        throw new \Exception("ensureBreakdownMatrix did not normalize day counts from calendar matrix: " . json_encode($rebuilt));
+    }
+
+    // 5. Morning + evening shift rows across 29 days must report 29 delivered days (not 57 shift rows)
+    $multiShiftItems = [];
+    for ($day = 1; $day <= 29; $day++) {
+        $dStr = sprintf('2026-12-%02d', $day);
+        $multiShiftItems[] = ['date' => $dStr, 'shift' => 'morning', 'status' => 'delivered', 'quantity' => 1.0, 'notes' => ''];
+        if ($day <= 28) {
+            $multiShiftItems[] = ['date' => $dStr, 'shift' => 'evening', 'status' => 'delivered', 'quantity' => 1.0, 'notes' => ''];
+        }
+    }
+    $multiShiftItems[] = ['date' => '2026-12-30', 'shift' => 'morning', 'status' => 'skipped', 'quantity' => 0.0, 'notes' => ''];
+    $multiShiftItems[] = ['date' => '2026-12-30', 'shift' => 'evening', 'status' => 'skipped', 'quantity' => 0.0, 'notes' => ''];
+    $multiRebuilt = $ctrlRef->invoke(new \App\Controllers\InvoiceController(), [
+        'days_in_month' => 31,
+        'delivered_days' => 57,
+        'distinct_delivered_days' => 29,
+        'skipped_days' => 2,
+        'leave_days' => 0,
+        'itemized_deliveries' => $multiShiftItems,
+    ], ['billing_year' => 2026, 'billing_month' => 12]);
+    if (($multiRebuilt['delivered_days'] ?? -1) !== 29 || ($multiRebuilt['skipped_days'] ?? -1) !== 1 || ($multiRebuilt['leave_days'] ?? -1) !== 0) {
+        throw new \Exception("Expected 29 delivered days & 1 skipped day for 57 shift rows, got " . json_encode([
+            'delivered_days' => $multiRebuilt['delivered_days'] ?? null,
+            'skipped_days' => $multiRebuilt['skipped_days'] ?? null,
+            'leave_days' => $multiRebuilt['leave_days'] ?? null,
+        ]));
+    }
 }, $passed, $failed);
 
 // ==========================================
