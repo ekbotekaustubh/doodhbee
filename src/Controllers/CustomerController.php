@@ -96,6 +96,14 @@ final class CustomerController
         $routeId = (int)$request->post('route_id', 0);
         $routeName = trim((string)$request->post('route_name', 'Main Route'));
         $status = (string)$request->post('status', 'active');
+        $rawOpeningBalance = trim((string)$request->post('opening_balance', ''));
+        $openingBalanceNote = trim((string)$request->post('opening_balance_note', ''));
+
+        if ($rawOpeningBalance !== '' && (!is_numeric($rawOpeningBalance) || (float)$rawOpeningBalance < 0)) {
+            Auth::flash('error', 'Pending / opening balance must be 0 or greater.');
+            Response::redirect(url('/customers/create'));
+        }
+        $openingBalance = $rawOpeningBalance !== '' ? round((float)$rawOpeningBalance, 2) : 0.0;
 
         // Parse subscriptions payload
         $rawSubs = $request->post('subscriptions');
@@ -140,6 +148,8 @@ final class CustomerController
             'route_id' => $routeId,
             'route_name' => $routeName,
             'status' => $status,
+            'opening_balance' => $openingBalance,
+            'opening_balance_note' => $openingBalanceNote,
             'subscriptions' => $subsList,
         ]);
 
@@ -201,6 +211,14 @@ final class CustomerController
         $routeId = (int)$request->post('route_id', 0);
         $routeName = trim((string)$request->post('route_name', 'Main Route'));
         $status = (string)$request->post('status', 'active');
+        $rawOpeningBalance = trim((string)$request->post('opening_balance', ''));
+        $openingBalanceNote = trim((string)$request->post('opening_balance_note', ''));
+
+        if ($rawOpeningBalance !== '' && (!is_numeric($rawOpeningBalance) || (float)$rawOpeningBalance < 0)) {
+            Auth::flash('error', 'Pending / opening balance must be 0 or greater.');
+            Response::redirect(url("/customers/{$id}/edit"));
+        }
+        $openingBalance = $rawOpeningBalance !== '' ? round((float)$rawOpeningBalance, 2) : 0.0;
 
         // Parse subscriptions
         $rawSubs = $request->post('subscriptions');
@@ -239,6 +257,8 @@ final class CustomerController
             'route_id' => $routeId,
             'route_name' => $routeName,
             'status' => $status,
+            'opening_balance' => $openingBalance,
+            'opening_balance_note' => $openingBalanceNote,
             'subscriptions' => $subsList,
         ]);
 

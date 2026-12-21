@@ -105,6 +105,10 @@ final class CustomerCsvService
                 $colMap['route'] = $idx;
             } elseif (in_array($clean, ['status'], true)) {
                 $colMap['status'] = $idx;
+            } elseif (in_array($clean, ['pendingbalance', 'openingbalance', 'previousdue', 'pendingbill', 'pendingamount', 'due', 'balance'], true)) {
+                $colMap['opening_balance'] = $idx;
+            } elseif (in_array($clean, ['pendingbalancenote', 'openingbalancenote', 'balancenote', 'duenote'], true)) {
+                $colMap['opening_balance_note'] = $idx;
             } else {
                 foreach ($productMatchers as $pId => $groups) {
                     if (in_array($clean, $groups['qty'], true)) {
@@ -135,17 +139,17 @@ final class CustomerCsvService
         $headers = array_merge(
             ['Name', 'Phone', 'Address', 'Route'],
             $this->buildProductCsvHeaders($products),
-            ['Status']
+            ['Pending Balance', 'Pending Balance Note', 'Status']
         );
 
         $sampleDefinitions = [
-            ['Aarav Sharma', '9822011111', 'Flat 101, Gokul Heights', 'Green Valley Route', [0 => ['2.00', '65.00', 'morning']]],
-            ['Priya Verma', '9822022222', 'B-204, Sunrise Residency', 'Green Valley Route', [1 => ['1.50', '75.00', 'evening']]],
-            ['Rajesh Gupta', '9822033333', 'House #14, Civil Lines', 'North City Route', [0 => ['1.00', '65.00', 'both'], 1 => ['2.00', '75.00', 'morning']]],
+            ['Aarav Sharma', '9822011111', 'Flat 101, Gokul Heights', 'Green Valley Route', [0 => ['2.00', '65.00', 'morning']], '0.00', ''],
+            ['Priya Verma', '9822022222', 'B-204, Sunrise Residency', 'Green Valley Route', [1 => ['1.50', '75.00', 'evening']], '450.00', 'Half bill pending from last month'],
+            ['Rajesh Gupta', '9822033333', 'House #14, Civil Lines', 'North City Route', [0 => ['1.00', '65.00', 'both'], 1 => ['2.00', '75.00', 'morning']], '', ''],
         ];
 
         $rows = [$headers];
-        foreach ($sampleDefinitions as [$name, $phone, $address, $route, $prodSamples]) {
+        foreach ($sampleDefinitions as [$name, $phone, $address, $route, $prodSamples, $pendingBal, $pendingNote]) {
             $row = [$name, $phone, $address, $route];
             foreach ($products as $pIdx => $p) {
                 if (isset($prodSamples[$pIdx])) {
@@ -162,6 +166,8 @@ final class CustomerCsvService
                     $row[] = '';
                 }
             }
+            $row[] = $pendingBal;
+            $row[] = $pendingNote;
             $row[] = 'active';
             $rows[] = $row;
         }
@@ -182,7 +188,7 @@ final class CustomerCsvService
         $headers = array_merge(
             ['ID', 'Name', 'Phone', 'Address', 'Route'],
             $this->buildProductCsvHeaders($products),
-            ['Status', 'Created Date']
+            ['Pending Balance', 'Pending Balance Note', 'Status', 'Created Date']
         );
 
         $rows = [$headers];
@@ -220,6 +226,8 @@ final class CustomerCsvService
                 }
             }
 
+            $row[] = number_format(max(0.0, (float)($c['opening_balance'] ?? 0.0)), 2, '.', '');
+            $row[] = (string)($c['opening_balance_note'] ?? '');
             $row[] = (string)$c['status'];
             $row[] = substr((string)($c['created_at'] ?? ''), 0, 10);
             $rows[] = $row;
@@ -331,6 +339,27 @@ final class CustomerCsvService
             $route = $getCell($row, $colMap['route'] ?? null);
             $status = strtolower($getCell($row, $colMap['status'] ?? null)) === 'inactive' ? 'inactive' : 'active';
 
+            $openingBalance = null;
+            if (isset($colMap['opening_balance'])) {
+                $balStr = $getCell($row, $colMap['opening_balance']);
+                if ($balStr !== '') {
+                    if (!is_numeric($balStr) || (float)$balStr < 0) {
+                        $skipped++;
+                        $skipReasons[] = "Row {$rowNum} ({$name}): Pending Balance must be a non-negative number";
+                        continue;
+                    }
+                    $openingBalance = round((float)$balStr, 2);
+                }
+            }
+
+            $openingBalanceNote = null;
+            if (isset($colMap['opening_balance_note'])) {
+                $noteStr = $getCell($row, $colMap['opening_balance_note']);
+                if ($noteStr !== '') {
+                    $openingBalanceNote = function_exists('mb_substr') ? mb_substr($noteStr, 0, 255) : substr($noteStr, 0, 255);
+                }
+            }
+
             $subs = [];
             foreach ($colMap['products'] as $pId => $pCols) {
                 $qtyStr = $getCell($row, $pCols['qty'] ?? null);
@@ -363,6 +392,8 @@ final class CustomerCsvService
                 'address' => $address,
                 'route_name' => $route === '' ? 'Main Route' : $route,
                 'status' => $status,
+                'opening_balance' => $openingBalance,
+                'opening_balance_note' => $openingBalanceNote,
                 'subscriptions' => $subs,
             ];
 

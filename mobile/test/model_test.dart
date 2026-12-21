@@ -85,6 +85,9 @@ void main() {
         'address': 'B-12 Anand Vihar',
         'route_name': 'Route 1',
         'status': 'active',
+        'opening_balance': '750.50',
+        'opening_balance_note': 'Half bill pending from Nov',
+        'balance_due': '750.50',
         'subscriptions': [
           {
             'product_name': 'Cow Milk',
@@ -108,6 +111,9 @@ void main() {
       expect(customer.routeId, 5);
       expect(customer.routeName, 'Route 1');
       expect(customer.name, 'Rahul Verma');
+      expect(customer.openingBalance, 750.5);
+      expect(customer.openingBalanceNote, 'Half bill pending from Nov');
+      expect(customer.balanceDue, 750.5);
       expect(customer.subscriptions.length, 2);
       expect(customer.subscriptions[0].productName, 'Cow Milk');
       expect(customer.subscriptions[0].defaultQuantity, 2.0);
@@ -255,10 +261,26 @@ void main() {
       };
 
       final entry = LedgerEntry.fromJson(invoiceJson);
+      expect(entry.isOpeningBalance, false);
       expect(entry.isInvoice, true);
       expect(entry.isPayment, false);
       expect(entry.debit, 1800.0);
       expect(entry.balanceAfter, 1800.0);
+
+      final openingEntry = LedgerEntry.fromJson({
+        'id': 0,
+        'type': 'opening_balance',
+        'date': '2026-11-01',
+        'description': 'Opening / Previous Pending Balance (Nov half bill)',
+        'debit': 750.0,
+        'credit': 0.0,
+        'status': 'opening',
+        'balance_after': 750.0,
+      });
+      expect(openingEntry.isOpeningBalance, true);
+      expect(openingEntry.isInvoice, false);
+      expect(openingEntry.isPayment, false);
+      expect(openingEntry.debit, 750.0);
     });
   });
 

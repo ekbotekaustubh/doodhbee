@@ -224,7 +224,7 @@ final class PaymentApiController extends ApiBaseController
         $customerId = (int)($params['id'] ?? 0);
 
         $customer = $this->db->fetchOne(
-            "SELECT c.id, c.name, c.phone, c.address, c.route_id, r.name AS route_name 
+            "SELECT c.id, c.name, c.phone, c.address, c.route_id, c.opening_balance, c.opening_balance_note, c.created_at, r.name AS route_name 
              FROM customers c 
              LEFT JOIN routes r ON r.id = c.route_id 
              WHERE c.id = ? AND c.tenant_id = ?",
@@ -233,6 +233,11 @@ final class PaymentApiController extends ApiBaseController
         if (!$customer) {
             $this->jsonError('Customer not found.', 404, 'NOT_FOUND');
         }
+
+        $openingBalance = max(0.0, round((float)($customer['opening_balance'] ?? 0.0), 2));
+        $openingNote = trim((string)($customer['opening_balance_note'] ?? ''));
+        $customer['opening_balance'] = $openingBalance;
+        $customer['opening_balance_note'] = $openingNote !== '' ? $openingNote : null;
 
         $invoices = $this->db->fetchAll(
             "SELECT id, billing_month, billing_year, milk_subtotal, additional_charges_total, tax_amount,
@@ -248,8 +253,23 @@ final class PaymentApiController extends ApiBaseController
         );
 
         // Build unified chronological ledger entries.
-        // Debit each invoice's current-period charges (excluding previous_balance) so carried-forward dues are never double-counted.
+        // Opening balance is pinned first; each invoice debits current-period charges (excluding previous_balance) so dues are never double-counted.
         $ledger = [];
+        if ($openingBalance > 0.009) {
+            $ledger[] = [
+                'type' => 'opening_balance',
+                'id' => 0,
+                'invoice_id' => null,
+                'date' => substr((string)($customer['created_at'] ?? date('Y-m-d')), 0, 10),
+                'sort_order' => -1,
+                'description' => 'Opening / Previous Pending Balance' . ($openingNote !== '' ? " ({$openingNote})" : ''),
+                'debit' => $openingBalance,
+                'credit' => 0.00,
+                'notes' => $openingNote !== '' ? $openingNote : null,
+                'status' => 'opening',
+            ];
+        }
+
         foreach ($invoices as $inv) {
             $currentPeriodCharges = round(
                 (float)$inv['milk_subtotal'] + (float)$inv['additional_charges_total'] + (float)$inv['tax_amount'],
@@ -294,8 +314,14 @@ final class PaymentApiController extends ApiBaseController
             ];
         }
 
-        // Sort by date ascending, invoices before payments on same date
+        // Pin opening balance first; otherwise sort by date ascending, invoices before payments on same date
         usort($ledger, function ($a, $b) {
+            if ($a['sort_order'] === -1 && $b['sort_order'] !== -1) {
+                return -1;
+            }
+            if ($b['sort_order'] === -1 && $a['sort_order'] !== -1) {
+                return 1;
+            }
             $cmp = strcmp($a['date'], $b['date']);
             if ($cmp !== 0) {
                 return $cmp;

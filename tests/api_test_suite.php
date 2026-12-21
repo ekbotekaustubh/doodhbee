@@ -2544,6 +2544,102 @@ runApiTest("API Public Bill PDF Fallback & publicWebUrl (/api/bill/{id}/pdf)", f
     }
 }, $passed, $failed);
 
+// ==========================================
+// TEST: Customer Opening / Pending Balance API & Ledger
+// ==========================================
+runApiTest("API Opening Balance: Validation, Pre-Invoice Payment, Ledger, Omitted PUT Preservation & Dashboard KPI", function() use (&$tenantToken, $db) {
+    $obCustId = 0;
+    try {
+        // 1. Negative opening_balance must be rejected with 422
+        $resNeg = callApi('POST', '/api/customers', [
+            'name' => 'Negative OB Test',
+            'phone' => '9888800001',
+            'opening_balance' => -100,
+        ], $tenantToken);
+        if ($resNeg['status'] !== 422) {
+            throw new \Exception("Expected 422 for negative opening_balance, got {$resNeg['status']}: " . json_encode($resNeg));
+        }
+
+        // 2. Create customer with opening_balance = 600.00
+        $resCreate = callApi('POST', '/api/customers', [
+            'name' => 'API Opening Balance Customer',
+            'phone' => '9888800002',
+            'address' => 'Flat 202',
+            'opening_balance' => 600.00,
+            'opening_balance_note' => 'Half bill pending from Nov',
+        ], $tenantToken);
+        if ($resCreate['status'] !== 201 || empty($resCreate['body']['data']['id'])) {
+            throw new \Exception("Create customer with opening_balance failed: " . json_encode($resCreate));
+        }
+        $obCustId = (int)$resCreate['body']['data']['id'];
+        if (abs((float)$resCreate['body']['data']['opening_balance'] - 600.00) > 0.01 || abs((float)$resCreate['body']['data']['balance_due'] - 600.00) > 0.01) {
+            throw new \Exception("Created customer opening_balance/balance_due mismatch: " . json_encode($resCreate['body']['data']));
+        }
+
+        // 3. PUT without opening_balance must preserve existing 600.00
+        $resPutOmit = callApi('PUT', "/api/customers/{$obCustId}", [
+            'name' => 'API Opening Balance Customer Updated',
+            'phone' => '9888800002',
+        ], $tenantToken);
+        if ($resPutOmit['status'] !== 200 || abs((float)$resPutOmit['body']['data']['opening_balance'] - 600.00) > 0.01) {
+            throw new \Exception("PUT omitting opening_balance wiped value: " . json_encode($resPutOmit));
+        }
+
+        // 4. PUT with negative opening_balance must fail with 422
+        $resPutNeg = callApi('PUT', "/api/customers/{$obCustId}", [
+            'name' => 'API Opening Balance Customer Updated',
+            'phone' => '9888800002',
+            'opening_balance' => -1,
+        ], $tenantToken);
+        if ($resPutNeg['status'] !== 422) {
+            throw new \Exception("PUT with negative opening_balance should return 422, got {$resPutNeg['status']}");
+        }
+
+        // 5. Dashboard stats must include uninvoiced opening pending balance
+        $resDash = callApi('GET', '/api/dashboard/stats', [], $tenantToken);
+        if ($resDash['status'] !== 200 || (float)($resDash['body']['data']['billing_month']['opening_pending_balance'] ?? 0) < 600.00 - 0.01) {
+            throw new \Exception("Dashboard opening_pending_balance missing new customer due: " . json_encode($resDash));
+        }
+
+        // 6. Ledger must show opening_balance as first entry with running balance 600.00
+        $resLedger1 = callApi('GET', "/api/customers/{$obCustId}/ledger", [], $tenantToken);
+        if ($resLedger1['status'] !== 200) {
+            throw new \Exception("Ledger request failed: " . json_encode($resLedger1));
+        }
+        $entries1 = $resLedger1['body']['data']['ledger'] ?? [];
+        if (empty($entries1) || ($entries1[0]['type'] ?? '') !== 'opening_balance' || abs((float)$entries1[0]['debit'] - 600.00) > 0.01) {
+            throw new \Exception("Ledger missing opening_balance first entry: " . json_encode($entries1));
+        }
+
+        // 7. Record partial payment (₹300) before any invoice exists
+        $resPay = callApi('POST', '/api/payments', [
+            'customer_id' => $obCustId,
+            'invoice_id' => 0,
+            'amount' => 300.00,
+            'payment_date' => '2020-01-01',
+            'payment_method' => 'cash',
+            'notes' => 'Half payment on opening balance',
+        ], $tenantToken);
+        if ($resPay['status'] !== 201) {
+            throw new \Exception("Pre-invoice payment against opening balance failed: " . json_encode($resPay));
+        }
+
+        // Even with backdated payment date, opening_balance must remain first in ledger and balance_due must be 300.00
+        $resLedger2 = callApi('GET', "/api/customers/{$obCustId}/ledger", [], $tenantToken);
+        $entries2 = $resLedger2['body']['data']['ledger'] ?? [];
+        if (($entries2[0]['type'] ?? '') !== 'opening_balance' || abs((float)$resLedger2['body']['data']['current_balance_due'] - 300.00) > 0.01) {
+            throw new \Exception("Post-payment ledger ordering/balance wrong: " . json_encode($resLedger2['body']['data']));
+        }
+    } finally {
+        if ($obCustId > 0) {
+            $db->execute("DELETE FROM payments WHERE customer_id = ?", [$obCustId]);
+            $db->execute("DELETE FROM invoices WHERE customer_id = ?", [$obCustId]);
+            $db->execute("DELETE FROM customer_subscriptions WHERE customer_id = ?", [$obCustId]);
+            $db->execute("DELETE FROM customers WHERE id = ?", [$obCustId]);
+        }
+    }
+}, $passed, $failed);
+
 // Clean up test customer and test product
 if ($newCustomerId > 0) {
     $db->execute("DELETE FROM customers WHERE id = ?", [$newCustomerId]);

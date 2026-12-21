@@ -65,6 +65,31 @@ final class DashboardApiController extends ApiBaseController
             [$tenantId]
         );
 
+        // Include remaining opening balances for customers who do not have any generated invoice yet
+        // (once an invoice exists, opening_balance is already carried into invoice final_amount/balance_due)
+        $uninvoicedOpeningRows = $this->db->fetchAll(
+            "SELECT c.id, c.opening_balance, COALESCE(SUM(p.amount), 0) AS total_paid
+             FROM customers c
+             LEFT JOIN payments p ON p.customer_id = c.id AND p.tenant_id = c.tenant_id
+             WHERE c.tenant_id = ?
+               AND c.opening_balance > 0
+               AND NOT EXISTS (
+                   SELECT 1 FROM invoices i WHERE i.tenant_id = c.tenant_id AND i.customer_id = c.id
+               )
+             GROUP BY c.id, c.opening_balance",
+            [$tenantId]
+        );
+        $openingPendingBalance = 0.0;
+        $customersWithOpeningDue = 0;
+        foreach ($uninvoicedOpeningRows as $row) {
+            $rem = max(0.0, round((float)$row['opening_balance'] - (float)$row['total_paid'], 2));
+            if ($rem > 0.009) {
+                $openingPendingBalance += $rem;
+                $customersWithOpeningDue++;
+            }
+        }
+        $openingPendingBalance = round($openingPendingBalance, 2);
+
         $recentDeliveries = $this->db->fetchAll(
             "SELECT dd.*, c.name AS customer_name, r.name AS route_name
              FROM daily_deliveries dd
@@ -89,7 +114,9 @@ final class DashboardApiController extends ApiBaseController
                 'invoices_generated' => count($monthInvoices),
                 'total_billed' => round($totalBilled, 2),
                 'total_collected' => round(max($paymentsThisMonth, $totalInvoiceCollected), 2),
-                'pending_balance' => round($pendingBalance, 2),
+                'pending_balance' => round($pendingBalance + $openingPendingBalance, 2),
+                'opening_pending_balance' => $openingPendingBalance,
+                'customers_with_opening_due' => $customersWithOpeningDue,
                 'unpaid_invoices_count' => $unpaidInvoicesCount,
             ],
             'unpaid_invoices_count' => $unpaidInvoicesCount,

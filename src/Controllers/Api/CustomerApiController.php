@@ -5,6 +5,7 @@ namespace App\Controllers\Api;
 
 use App\Core\Auth;
 use App\Core\Request;
+use App\Services\BillingService;
 use App\Services\CustomerCsvService;
 use App\Services\DeliveryService;
 use App\Services\ProductService;
@@ -18,6 +19,7 @@ final class CustomerApiController extends ApiBaseController
     private RouteService $routeService;
     private DeliveryService $deliveryService;
     private CustomerCsvService $csvService;
+    private BillingService $billingService;
 
     public function __construct()
     {
@@ -27,6 +29,7 @@ final class CustomerApiController extends ApiBaseController
         $this->routeService = new RouteService();
         $this->deliveryService = new DeliveryService();
         $this->csvService = new CustomerCsvService();
+        $this->billingService = new BillingService();
     }
 
     public function index(Request $request): void
@@ -132,9 +135,12 @@ final class CustomerApiController extends ApiBaseController
 
         foreach ($customers as &$c) {
             $cid = (int)$c['id'];
+            $openingBalance = max(0.0, round((float)($c['opening_balance'] ?? 0.0), 2));
+            $c['opening_balance'] = $openingBalance;
+            $c['opening_balance_note'] = ($c['opening_balance_note'] ?? '') !== '' ? (string)$c['opening_balance_note'] : null;
             $c['subscriptions'] = $subsMap[$cid] ?? [];
             $c['total_daily_quantity'] = array_sum(array_column($c['subscriptions'], 'default_quantity'));
-            $c['balance_due'] = max(0.0, round(($billedMap[$cid] ?? 0.0) - ($paidMap[$cid] ?? 0.0), 2));
+            $c['balance_due'] = max(0.0, round($openingBalance + ($billedMap[$cid] ?? 0.0) - ($paidMap[$cid] ?? 0.0), 2));
         }
         unset($c);
 
@@ -187,6 +193,10 @@ final class CustomerApiController extends ApiBaseController
             [$tenantId, $id]
         );
 
+        $balanceSummary = $this->billingService->getCustomerBalanceSummary($tenantId, $id);
+        $customer['opening_balance'] = max(0.0, round((float)($customer['opening_balance'] ?? 0.0), 2));
+        $customer['opening_balance_note'] = ($customer['opening_balance_note'] ?? '') !== '' ? (string)$customer['opening_balance_note'] : null;
+        $customer['balance_due'] = $balanceSummary['balance_due'];
         $customer['subscriptions'] = $subscriptions;
         $customer['leaves'] = $leaves;
         $customer['recent_invoices'] = $recentInvoices;
@@ -265,14 +275,52 @@ final class CustomerApiController extends ApiBaseController
         return $subsList;
     }
 
-    private function createCustomerRecord(int $tenantId, int $routeId, string $name, string $phone, string $address, string $status, array $subsList): array
+    /**
+     * Validate and parse opening / pending balance input (must be numeric and >= 0).
+     *
+     * @return array{valid: bool, value: float, error: ?string}
+     */
+    private function parseOpeningBalanceValue(mixed $raw): array
     {
+        if ($raw === null || trim((string)$raw) === '') {
+            return ['valid' => true, 'value' => 0.0, 'error' => null];
+        }
+        if (!is_numeric($raw)) {
+            return ['valid' => false, 'value' => 0.0, 'error' => 'Pending / opening balance must be a valid number.'];
+        }
+        $val = round((float)$raw, 2);
+        if ($val < 0) {
+            return ['valid' => false, 'value' => 0.0, 'error' => 'Pending / opening balance cannot be negative.'];
+        }
+        return ['valid' => true, 'value' => $val, 'error' => null];
+    }
+
+    private function normalizeOpeningBalanceNote(mixed $raw): ?string
+    {
+        $note = trim((string)($raw ?? ''));
+        if ($note === '') {
+            return null;
+        }
+        return function_exists('mb_substr') ? mb_substr($note, 0, 255) : substr($note, 0, 255);
+    }
+
+    private function createCustomerRecord(
+        int $tenantId,
+        int $routeId,
+        string $name,
+        string $phone,
+        string $address,
+        string $status,
+        array $subsList,
+        float $openingBalance = 0.0,
+        ?string $openingBalanceNote = null
+    ): array {
         $newCustomerId = 0;
-        $this->db->transaction(function () use ($tenantId, $routeId, $name, $phone, $address, $status, $subsList, &$newCustomerId) {
+        $this->db->transaction(function () use ($tenantId, $routeId, $name, $phone, $address, $status, $subsList, $openingBalance, $openingBalanceNote, &$newCustomerId) {
             $this->db->execute(
-                "INSERT INTO customers (tenant_id, route_id, name, phone, address, milk_types, status)
-                 VALUES (?, ?, ?, ?, ?, 'cow', ?)",
-                [$tenantId, $routeId, $name, $phone, $address, $status]
+                "INSERT INTO customers (tenant_id, route_id, name, phone, address, milk_types, status, opening_balance, opening_balance_note)
+                 VALUES (?, ?, ?, ?, ?, 'cow', ?, ?, ?)",
+                [$tenantId, $routeId, $name, $phone, $address, $status, round($openingBalance, 2), $openingBalanceNote]
             );
             $newCustomerId = (int)$this->db->lastInsertId();
             $this->productService->saveCustomerSubscriptions($tenantId, $newCustomerId, $subsList);
@@ -285,18 +333,54 @@ final class CustomerApiController extends ApiBaseController
              WHERE c.id = ? AND c.tenant_id = ?",
             [$newCustomerId, $tenantId]
         );
+        $created['opening_balance'] = max(0.0, round((float)($created['opening_balance'] ?? 0.0), 2));
+        $created['balance_due'] = $created['opening_balance'];
         $created['subscriptions'] = $subsList;
         return $created;
     }
 
-    private function updateCustomerRecord(int $tenantId, int $id, int $routeId, string $name, string $phone, string $address, string $status, mixed $subsInput): array
-    {
-        $this->db->transaction(function () use ($tenantId, $id, $routeId, $name, $phone, $address, $status, $subsInput) {
+    private function updateCustomerRecord(
+        int $tenantId,
+        int $id,
+        int $routeId,
+        string $name,
+        string $phone,
+        string $address,
+        string $status,
+        mixed $subsInput,
+        ?float $openingBalance = null,
+        bool $updateOpeningNote = false,
+        ?string $openingBalanceNote = null
+    ): array {
+        $this->db->transaction(function () use ($tenantId, $id, $routeId, $name, $phone, $address, $status, $subsInput, $openingBalance, $updateOpeningNote, $openingBalanceNote) {
+            $prevOpening = null;
+            if ($openingBalance !== null) {
+                $prevOpening = (float)$this->db->fetchValue(
+                    "SELECT opening_balance FROM customers WHERE id = ? AND tenant_id = ?",
+                    [$id, $tenantId]
+                );
+            }
+
+            $setFields = "route_id = ?, name = ?, phone = ?, address = ?, status = ?";
+            $params = [$routeId, $name, $phone, $address, $status];
+
+            if ($openingBalance !== null) {
+                $setFields .= ", opening_balance = ?";
+                $params[] = round($openingBalance, 2);
+            }
+            if ($updateOpeningNote) {
+                $setFields .= ", opening_balance_note = ?";
+                $params[] = $openingBalanceNote;
+            }
+
+            $params[] = $id;
+            $params[] = $tenantId;
+
             $this->db->execute(
                 "UPDATE customers 
-                 SET route_id = ?, name = ?, phone = ?, address = ?, status = ?
+                 SET {$setFields}
                  WHERE id = ? AND tenant_id = ?",
-                [$routeId, $name, $phone, $address, $status, $id, $tenantId]
+                $params
             );
 
             if ($subsInput !== null && is_array($subsInput)) {
@@ -304,6 +388,10 @@ final class CustomerApiController extends ApiBaseController
                 if (!empty($subsList)) {
                     $this->productService->saveCustomerSubscriptions($tenantId, $id, $subsList);
                 }
+            }
+
+            if ($openingBalance !== null && $prevOpening !== null && abs($prevOpening - $openingBalance) > 0.009) {
+                $this->billingService->reconcileCustomerInvoices($tenantId, $id);
             }
         });
 
@@ -314,6 +402,10 @@ final class CustomerApiController extends ApiBaseController
              WHERE c.id = ? AND c.tenant_id = ?",
             [$id, $tenantId]
         );
+        $balanceSummary = $this->billingService->getCustomerBalanceSummary($tenantId, $id);
+        $updated['opening_balance'] = max(0.0, round((float)($updated['opening_balance'] ?? 0.0), 2));
+        $updated['opening_balance_note'] = ($updated['opening_balance_note'] ?? '') !== '' ? (string)$updated['opening_balance_note'] : null;
+        $updated['balance_due'] = $balanceSummary['balance_due'];
         $updated['subscriptions'] = $this->db->fetchAll("SELECT * FROM customer_subscriptions WHERE customer_id = ? AND tenant_id = ?", [$id, $tenantId]);
         return $updated;
     }
@@ -342,6 +434,11 @@ final class CustomerApiController extends ApiBaseController
             'phone' => 'required',
         ]);
 
+        $openingParsed = $this->parseOpeningBalanceValue($request->input('opening_balance', null));
+        if (!$openingParsed['valid']) {
+            $errors['opening_balance'] = $openingParsed['error'];
+        }
+
         if (!empty($errors)) {
             $this->jsonError('Validation failed', 422, 'VALIDATION_ERROR', $errors);
         }
@@ -358,7 +455,18 @@ final class CustomerApiController extends ApiBaseController
         }
 
         $subsList = $this->parseSubscriptionsInput($tenantId, $request->input('subscriptions', []), true);
-        $created = $this->createCustomerRecord($tenantId, $routeId, $name, $phone, $address, $status, $subsList);
+        $openingNote = $this->normalizeOpeningBalanceNote($request->input('opening_balance_note', null));
+        $created = $this->createCustomerRecord(
+            $tenantId,
+            $routeId,
+            $name,
+            $phone,
+            $address,
+            $status,
+            $subsList,
+            $openingParsed['value'],
+            $openingNote
+        );
 
         $this->jsonSuccess($created, 'Customer created successfully', 201);
     }
@@ -401,6 +509,17 @@ final class CustomerApiController extends ApiBaseController
             'phone' => 'required',
         ]);
 
+        $hasOpeningBalance = $request->has('opening_balance');
+        $openingBalanceVal = null;
+        if ($hasOpeningBalance) {
+            $openingParsed = $this->parseOpeningBalanceValue($request->input('opening_balance'));
+            if (!$openingParsed['valid']) {
+                $errors['opening_balance'] = $openingParsed['error'];
+            } else {
+                $openingBalanceVal = $openingParsed['value'];
+            }
+        }
+
         if (!empty($errors)) {
             $this->jsonError('Validation failed', 422, 'VALIDATION_ERROR', $errors);
         }
@@ -416,6 +535,9 @@ final class CustomerApiController extends ApiBaseController
             );
         }
 
+        $hasOpeningNote = $request->has('opening_balance_note');
+        $openingNoteVal = $hasOpeningNote ? $this->normalizeOpeningBalanceNote($request->input('opening_balance_note')) : null;
+
         $updated = $this->updateCustomerRecord(
             $tenantId,
             $id,
@@ -424,7 +546,10 @@ final class CustomerApiController extends ApiBaseController
             $phone,
             $address,
             $status,
-            $request->input('subscriptions', null)
+            $request->input('subscriptions', null),
+            $openingBalanceVal,
+            $hasOpeningNote,
+            $openingNoteVal
         );
 
         $this->jsonSuccess($updated, 'Customer updated successfully');
@@ -709,7 +834,10 @@ final class CustomerApiController extends ApiBaseController
                     $phone,
                     (string)$payload['address'],
                     (string)$payload['status'],
-                    $subsList
+                    $subsList,
+                    $payload['opening_balance'] ?? null,
+                    array_key_exists('opening_balance_note', $payload) && $payload['opening_balance_note'] !== null,
+                    $payload['opening_balance_note'] ?? null
                 );
                 $existingByPhone[$phone] = $updatedRow;
                 $updated++;
@@ -731,7 +859,9 @@ final class CustomerApiController extends ApiBaseController
                     $phone,
                     (string)$payload['address'],
                     (string)$payload['status'],
-                    $subsList
+                    $subsList,
+                    (float)($payload['opening_balance'] ?? 0.0),
+                    $payload['opening_balance_note'] ?? null
                 );
                 $existingByPhone[$phone] = $createdRow;
                 $created++;

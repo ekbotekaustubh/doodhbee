@@ -2,7 +2,7 @@ import '../core/utils/json_parsers.dart';
 
 class LedgerEntry {
   final int id;
-  final String type; // 'invoice' or 'payment'
+  final String type; // 'opening_balance', 'invoice', or 'payment'
   final String date;
   final String description;
   final double debit;
@@ -34,6 +34,7 @@ class LedgerEntry {
     );
   }
 
+  bool get isOpeningBalance => type == 'opening_balance';
   bool get isInvoice => type == 'invoice';
   bool get isPayment => type == 'payment';
 }

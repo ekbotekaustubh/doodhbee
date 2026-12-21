@@ -256,7 +256,8 @@ final class BillingService
             [$tenantId, $customerId, $periodKey]
         );
 
-        $priorNewCharges = 0.0;
+        $openingBalance = max(0.0, round((float)($customer['opening_balance'] ?? 0.0), 2));
+        $priorNewCharges = $openingBalance;
         $priorInvoiceIds = [];
         foreach ($priorInvoices as $pi) {
             $priorNewCharges += (float)$pi['milk_subtotal'] + (float)$pi['additional_charges_total'] + (float)$pi['tax_amount'];
@@ -361,6 +362,7 @@ final class BillingService
             'tax_number' => $taxNumber,
             'taxable_base' => $taxableBase,
             'tax_amount' => $taxAmount,
+            'opening_balance' => $openingBalance,
             'previous_balance' => $previousBalance,
             'payments_received' => $paymentsReceived,
             'final_amount' => $totalPayable,
@@ -480,8 +482,13 @@ final class BillingService
             }
         }
 
+        $openingBalance = max(0.0, round((float)$this->db->fetchValue(
+            "SELECT opening_balance FROM customers WHERE id = ? AND tenant_id = ?",
+            [$customerId, $tenantId]
+        ), 2));
+
         $computed = [];
-        $cumNewCharges = 0.0;
+        $cumNewCharges = $openingBalance;
         $cumDirectPaid = 0.0;
 
         foreach ($invoices as $idx => $inv) {
@@ -555,6 +562,7 @@ final class BillingService
                 if (!empty($breakdownJson)) {
                     $decoded = json_decode((string)$breakdownJson, true);
                     if (is_array($decoded)) {
+                        $decoded['opening_balance'] = $openingBalance;
                         $decoded['previous_balance'] = $item['previous_balance'];
                         $decoded['payments_received'] = $item['payments_received'];
                         $decoded['final_amount'] = $finalAmt;
@@ -735,11 +743,16 @@ final class BillingService
      */
     public function getCustomerBalanceSummary(int $tenantId, int $customerId): array
     {
-        $totalBilledCharges = (float)$this->db->fetchValue(
+        $openingBalance = max(0.0, round((float)$this->db->fetchValue(
+            "SELECT opening_balance FROM customers WHERE id = ? AND tenant_id = ?",
+            [$tenantId, $customerId]
+        ), 2));
+        $invoiceCharges = (float)$this->db->fetchValue(
             "SELECT COALESCE(SUM(milk_subtotal + additional_charges_total + tax_amount), 0)
              FROM invoices WHERE tenant_id = ? AND customer_id = ?",
             [$tenantId, $customerId]
         );
+        $totalBilledCharges = $openingBalance + $invoiceCharges;
         $totalPaid = (float)$this->db->fetchValue(
             "SELECT COALESCE(SUM(amount), 0)
              FROM payments WHERE tenant_id = ? AND customer_id = ?",
@@ -749,6 +762,7 @@ final class BillingService
         $balanceDue = max(0.0, round($totalBilledCharges - $totalPaid, 2));
 
         return [
+            'opening_balance' => $openingBalance,
             'total_billed' => round($totalBilledCharges, 2),
             'total_paid' => round($totalPaid, 2),
             'balance_due' => $balanceDue,

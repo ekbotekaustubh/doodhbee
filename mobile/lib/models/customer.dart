@@ -49,6 +49,8 @@ class Customer {
   final String status;
   final List<CustomerSubscription> subscriptions;
   final double totalDailyQuantity;
+  final double openingBalance;
+  final String? openingBalanceNote;
   final double balanceDue;
 
   Customer({
@@ -62,6 +64,8 @@ class Customer {
     required this.status,
     required this.subscriptions,
     required this.totalDailyQuantity,
+    this.openingBalance = 0.0,
+    this.openingBalanceNote,
     this.balanceDue = 0.0,
   });
 
@@ -72,6 +76,7 @@ class Customer {
         .map((s) => CustomerSubscription.fromJson(Map<String, dynamic>.from(s)))
         .toList();
 
+    final rawNote = json['opening_balance_note']?.toString().trim();
     return Customer(
       id: parseInt(json['id']),
       routeId: parseNullableInt(json['route_id']),
@@ -85,6 +90,8 @@ class Customer {
       totalDailyQuantity: json['total_daily_quantity'] != null
           ? parseDouble(json['total_daily_quantity'])
           : subs.fold(0.0, (sum, s) => sum + s.defaultQuantity),
+      openingBalance: parseDouble(json['opening_balance']),
+      openingBalanceNote: (rawNote != null && rawNote.isNotEmpty) ? rawNote : null,
       balanceDue: parseDouble(json['balance_due']),
     );
   }

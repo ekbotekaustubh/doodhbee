@@ -248,6 +248,8 @@ CREATE TABLE customers (
     address TEXT,
     milk_types VARCHAR(100) DEFAULT 'cow',
     status ENUM('active', 'inactive') DEFAULT 'active',
+    opening_balance DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+    opening_balance_note VARCHAR(255) NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE,
     FOREIGN KEY (route_id) REFERENCES routes(id) ON DELETE RESTRICT,

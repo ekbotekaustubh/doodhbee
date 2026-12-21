@@ -71,6 +71,8 @@ class _CustomerFormScreenState extends State<CustomerFormScreen> {
   final _nameController = TextEditingController();
   final _phoneController = TextEditingController();
   final _addressController = TextEditingController();
+  final _openingBalanceController = TextEditingController();
+  final _openingBalanceNoteController = TextEditingController();
 
   List<DeliveryRoute> _routes = [];
   int? _selectedRouteId;
@@ -96,6 +98,8 @@ class _CustomerFormScreenState extends State<CustomerFormScreen> {
       _addressController.text = c.address;
       _selectedRouteId = c.routeId;
       _status = c.status == 'inactive' ? 'inactive' : 'active';
+      _openingBalanceController.text = c.openingBalance > 0 ? c.openingBalance.toStringAsFixed(2) : '';
+      _openingBalanceNoteController.text = c.openingBalanceNote ?? '';
     }
     _loadRoutes();
     _loadProducts();
@@ -109,6 +113,8 @@ class _CustomerFormScreenState extends State<CustomerFormScreen> {
     _nameController.dispose();
     _phoneController.dispose();
     _addressController.dispose();
+    _openingBalanceController.dispose();
+    _openingBalanceNoteController.dispose();
     for (final d in _productDrafts) {
       d.dispose();
     }
@@ -425,12 +431,28 @@ class _CustomerFormScreenState extends State<CustomerFormScreen> {
       _errorMessage = null;
     });
 
+    final rawOpeningBalance = _openingBalanceController.text.trim();
+    double openingBalance = 0.0;
+    if (rawOpeningBalance.isNotEmpty) {
+      final parsed = double.tryParse(rawOpeningBalance);
+      if (parsed == null || parsed < 0) {
+        setState(() {
+          _isQuotaError = false;
+          _errorMessage = 'Pending / opening balance must be 0 or greater.';
+        });
+        return;
+      }
+      openingBalance = double.parse(parsed.toStringAsFixed(2));
+    }
+
     final payload = {
       'name': name,
       'phone': phone,
       'address': address,
       if (_selectedRouteId != null) 'route_id': _selectedRouteId,
       'status': _status,
+      'opening_balance': openingBalance,
+      'opening_balance_note': _openingBalanceNoteController.text.trim(),
       'subscriptions': subs,
     };
 
@@ -650,6 +672,60 @@ class _CustomerFormScreenState extends State<CustomerFormScreen> {
                   setState(() => _status = val);
                 }
               },
+            ),
+            const SizedBox(height: 22),
+
+            // Existing Pending / Opening Balance (Optional)
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFFBEB),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFFCD34D)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Pending / Opening Balance (Optional)',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900, color: Color(0xFF78350F)),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Add any previous unpaid bill amount (e.g. half-paid bill from last month). It carries forward automatically to the next invoice.',
+                    style: TextStyle(fontSize: 11, color: Color(0xFF92400E)),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _openingBalanceController,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Pending Balance Amount (₹)',
+                      hintText: '0.00',
+                      prefixIcon: Icon(Icons.account_balance_wallet_outlined),
+                      border: OutlineInputBorder(),
+                      fillColor: Colors.white,
+                      filled: true,
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _openingBalanceNoteController,
+                    maxLength: 255,
+                    decoration: const InputDecoration(
+                      labelText: 'Note / Reason (Optional)',
+                      hintText: 'e.g. Half bill pending from Nov',
+                      prefixIcon: Icon(Icons.notes_outlined),
+                      border: OutlineInputBorder(),
+                      fillColor: Colors.white,
+                      filled: true,
+                      isDense: true,
+                      counterText: '',
+                    ),
+                  ),
+                ],
+              ),
             ),
             const SizedBox(height: 22),
 

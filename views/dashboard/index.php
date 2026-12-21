@@ -136,8 +136,8 @@
                 <div class="text-2xl md:text-3xl font-black text-slate-900">
                     <?= formatMoney($monthlyRevenue) ?>
                 </div>
-                <div class="text-[11px] font-semibold mt-1 <?= $unpaidInvoicesCount > 0 ? 'text-amber-600 font-bold' : 'text-emerald-600' ?>">
-                    <?= $unpaidInvoicesCount ?> bills pending collection
+                <div class="text-[11px] font-semibold mt-1 <?= ($unpaidInvoicesCount > 0 || ($openingPendingBalance ?? 0) > 0.009) ? 'text-amber-600 font-bold' : 'text-emerald-600' ?>">
+                    <?= $unpaidInvoicesCount ?> bills pending collection<?php if (($openingPendingBalance ?? 0) > 0.009): ?> • +<?= formatMoney($openingPendingBalance) ?> opening due<?php endif; ?>
                 </div>
             </div>
         </div>

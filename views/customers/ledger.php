@@ -60,11 +60,16 @@ $balanceDue = (float)($currentBalanceDue ?? 0.0);
         <?php else: ?>
             <div class="divide-y divide-slate-100">
                 <?php foreach (array_reverse($ledger) as $entry): ?>
-                    <?php $isInvoice = ($entry['type'] ?? '') === 'invoice'; ?>
+                    <?php
+                        $entryType = (string)($entry['type'] ?? 'invoice');
+                        $isInvoice = $entryType === 'invoice';
+                        $isOpening = $entryType === 'opening_balance';
+                        $isDebit = $isInvoice || $isOpening;
+                    ?>
                     <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50 transition">
                         <div class="flex items-start gap-3">
-                            <span class="w-9 h-9 rounded-full flex items-center justify-center font-black text-sm shrink-0 <?= $isInvoice ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700' ?>">
-                                <?= $isInvoice ? '↗' : '↙' ?>
+                            <span class="w-9 h-9 rounded-full flex items-center justify-center font-black text-sm shrink-0 <?= $isOpening ? 'bg-amber-100 text-amber-800' : ($isInvoice ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700') ?>">
+                                <?= $isOpening ? '!' : ($isInvoice ? '↗' : '↙') ?>
                             </span>
                             <div>
                                 <div class="font-bold text-sm text-slate-900">
@@ -78,7 +83,11 @@ $balanceDue = (float)($currentBalanceDue ?? 0.0);
                                 </div>
                                 <div class="text-xs text-slate-500 mt-0.5 flex items-center gap-2 flex-wrap">
                                     <span class="font-mono"><?= formatDate($entry['date'] ?? '', 'd M Y') ?></span>
-                                    <?php if ($isInvoice): ?>
+                                    <?php if ($isOpening): ?>
+                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border bg-amber-100 text-amber-800 border-amber-300">
+                                            Opening Balance
+                                        </span>
+                                    <?php elseif ($isInvoice): ?>
                                         <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border <?= \App\Enums\PaymentStatus::from($entry['status'] ?? 'unpaid')->badgeClass() ?>">
                                             <?= \App\Enums\PaymentStatus::from($entry['status'] ?? 'unpaid')->label() ?>
                                         </span>
@@ -91,15 +100,19 @@ $balanceDue = (float)($currentBalanceDue ?? 0.0);
 
                         <div class="flex items-center gap-3 self-end sm:self-center">
                             <div class="text-right">
-                                <div class="text-sm font-black <?= $isInvoice ? 'text-rose-700' : 'text-emerald-700' ?>">
-                                    <?= $isInvoice ? '+ ' . formatMoney($entry['debit'] ?? 0) : '- ' . formatMoney($entry['credit'] ?? 0) ?>
+                                <div class="text-sm font-black <?= $isDebit ? ($isOpening ? 'text-amber-700' : 'text-rose-700') : 'text-emerald-700' ?>">
+                                    <?= $isDebit ? '+ ' . formatMoney($entry['debit'] ?? 0) : '- ' . formatMoney($entry['credit'] ?? 0) ?>
                                 </div>
                                 <div class="text-[11px] text-slate-500">
                                     Bal: <strong><?= formatMoney($entry['balance_after'] ?? 0) ?></strong>
                                 </div>
                             </div>
 
-                            <?php if (!$isInvoice && !empty($entry['id'])): ?>
+                            <?php if ($isOpening): ?>
+                                <a href="<?= url("/customers/{$customerId}/edit") ?>" class="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] transition">
+                                    ✏️ Edit
+                                </a>
+                            <?php elseif (!$isInvoice && !empty($entry['id'])): ?>
                                 <form method="POST" action="<?= url("/customers/{$customerId}/payment/{$entry['id']}/delete") ?>" onsubmit="return confirm('Void and delete this payment of <?= formatMoney($entry['credit'] ?? 0) ?>? Balances will be recalculated.');" class="inline">
                                     <?= \App\Core\Auth::csrfField() ?>
                                     <button type="submit" class="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[11px] transition">

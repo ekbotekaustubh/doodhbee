@@ -363,13 +363,15 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
                                 itemBuilder: (ctx, idx) {
                                   // Reverse to show most recent transaction on top
                                   final entry = _ledger[_ledger.length - 1 - idx];
-                                  final isDebit = entry.isInvoice;
+                                  final isOpening = entry.isOpeningBalance;
+                                  final isInvoice = entry.isInvoice;
+                                  final isDebit = isInvoice || isOpening;
 
                                   return Card(
                                     margin: const EdgeInsets.symmetric(vertical: 4),
                                     child: InkWell(
                                       borderRadius: BorderRadius.circular(12),
-                                      onTap: isDebit && entry.id > 0
+                                      onTap: isInvoice && entry.id > 0
                                           ? () async {
                                               await Navigator.push(
                                                 context,
@@ -386,10 +388,16 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
                                         crossAxisAlignment: CrossAxisAlignment.start,
                                         children: [
                                           CircleAvatar(
-                                            backgroundColor: isDebit ? const Color(0xFFFEE2E2) : const Color(0xFFDCFCE7),
-                                            foregroundColor: isDebit ? const Color(0xFFDC2626) : const Color(0xFF16A34A),
+                                            backgroundColor: isOpening
+                                                ? const Color(0xFFFEF3C7)
+                                                : (isInvoice ? const Color(0xFFFEE2E2) : const Color(0xFFDCFCE7)),
+                                            foregroundColor: isOpening
+                                                ? const Color(0xFFB45309)
+                                                : (isInvoice ? const Color(0xFFDC2626) : const Color(0xFF16A34A)),
                                             child: Icon(
-                                              isDebit ? Icons.arrow_outward : Icons.arrow_downward,
+                                              isOpening
+                                                  ? Icons.account_balance_wallet_outlined
+                                                  : (isInvoice ? Icons.arrow_outward : Icons.arrow_downward),
                                               size: 18,
                                             ),
                                           ),
@@ -404,8 +412,11 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
                                                 ),
                                                 const SizedBox(height: 2),
                                                 Text(
-                                                  entry.date,
-                                                  style: const TextStyle(fontSize: 11, color: Colors.grey),
+                                                  isOpening ? '${entry.date} • Opening Balance' : entry.date,
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    color: isOpening ? const Color(0xFFB45309) : Colors.grey,
+                                                  ),
                                                 ),
                                               ],
                                             ),
@@ -418,7 +429,9 @@ class _CustomerLedgerScreenState extends State<CustomerLedgerScreen> {
                                                 style: TextStyle(
                                                   fontWeight: FontWeight.w900,
                                                   fontSize: 14,
-                                                  color: isDebit ? const Color(0xFFDC2626) : const Color(0xFF16A34A),
+                                                  color: isOpening
+                                                      ? const Color(0xFFB45309)
+                                                      : (isInvoice ? const Color(0xFFDC2626) : const Color(0xFF16A34A)),
                                                 ),
                                               ),
                                               const SizedBox(height: 2),

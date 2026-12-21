@@ -2466,6 +2466,106 @@ runTest("Deep Core Framework Edge Cases (Auth, Request, Router, RateLimiter, Vie
     $noopRouter->dispatch(new \App\Core\Request());
 }, $passed, $failed);
 
+// TEST: Customer Opening / Pending Balance Carry-Forward & Reconciliation
+runTest("Billing Engine: Customer Opening / Pending Balance Carry-Forward, Pre-Invoice Payment & Reconciliation", function () use ($db) {
+    $billingService = new \App\Services\BillingService();
+    $routeId = (int)$db->fetchValue("SELECT id FROM routes WHERE tenant_id = 1 ORDER BY id ASC LIMIT 1");
+    $prodId = (int)$db->fetchValue("SELECT id FROM products WHERE tenant_id = 1 ORDER BY id ASC LIMIT 1");
+    if ($routeId <= 0 || $prodId <= 0) {
+        throw new \Exception("Missing seed route or product for tenant 1");
+    }
+
+    $db->execute(
+        "INSERT INTO customers (tenant_id, route_id, name, phone, address, milk_types, status, opening_balance, opening_balance_note)
+         VALUES (1, ?, 'Opening Balance Test Customer', '9999900011', 'Test Flat', 'cow', 'active', 750.00, 'Half bill pending from prior month')",
+        [$routeId]
+    );
+    $custId = (int)$db->lastInsertId();
+
+    try {
+        $db->execute(
+            "INSERT INTO customer_subscriptions (tenant_id, customer_id, product_id, default_quantity, custom_rate, shift, is_active)
+             VALUES (1, ?, ?, 1.00, 60.00, 'morning', 1)",
+            [$custId, $prodId]
+        );
+
+        // 1. Before any invoice exists, balance summary must show opening balance due
+        $preSummary = $billingService->getCustomerBalanceSummary(1, $custId);
+        if (abs($preSummary['opening_balance'] - 750.00) > 0.01 || abs($preSummary['balance_due'] - 750.00) > 0.01) {
+            throw new \Exception("Pre-invoice balance summary mismatch: " . json_encode($preSummary));
+        }
+
+        // 2. Partial payment (₹250) BEFORE any invoice -> balance due becomes ₹500
+        $db->execute(
+            "INSERT INTO payments (tenant_id, customer_id, invoice_id, amount, payment_date, payment_method, notes)
+             VALUES (1, ?, NULL, 250.00, '2025-04-20', 'cash', 'Partial opening payment')",
+            [$custId]
+        );
+        $prePayId = (int)$db->lastInsertId();
+
+        $afterPrePay = $billingService->getCustomerBalanceSummary(1, $custId);
+        if (abs($afterPrePay['balance_due'] - 500.00) > 0.01) {
+            throw new \Exception("Balance after pre-invoice ₹250 payment should be ₹500, got " . json_encode($afterPrePay));
+        }
+
+        // 3. Log 5 delivered days in May 2025 (5 * 60 = ₹300) and generate May 2025 invoice
+        for ($d = 1; $d <= 5; $d++) {
+            $date = sprintf('2025-05-%02d', $d);
+            $db->execute(
+                "INSERT INTO daily_deliveries (tenant_id, customer_id, delivery_date, shift, quantity, status)
+                 VALUES (1, ?, ?, 'morning', 1.00, 'delivered')",
+                [$custId, $date]
+            );
+            $delId = (int)$db->lastInsertId();
+            $db->execute(
+                "INSERT INTO daily_delivery_items (tenant_id, delivery_id, product_id, quantity, unit_price, status)
+                 VALUES (1, ?, ?, 1.00, 60.00, 'delivered')",
+                [$delId, $prodId]
+            );
+        }
+
+        $may = $billingService->generateOrUpdateInvoice(1, $custId, 2025, 5);
+        $mayId = (int)$may['invoice_id'];
+        // Opening ₹750 - prior unallocated ₹250 = ₹500 previous_balance
+        if (abs((float)$may['previous_balance'] - 500.00) > 0.01) {
+            throw new \Exception("May previous_balance should be ₹500.00, got {$may['previous_balance']}");
+        }
+        $expectedMayFinal = round((float)$may['milk_subtotal'] + (float)$may['additional_charges_total'] + (float)$may['tax_amount'] + 500.00, 2);
+        if (abs((float)$may['final_amount'] - $expectedMayFinal) > 0.01) {
+            throw new \Exception("May final_amount expected {$expectedMayFinal}, got {$may['final_amount']}");
+        }
+
+        // 4. Generate June 2025 (no deliveries) -> previous_balance equals May final_amount (no double count)
+        $jun = $billingService->generateOrUpdateInvoice(1, $custId, 2025, 6);
+        if (abs((float)$jun['previous_balance'] - $expectedMayFinal) > 0.01) {
+            throw new \Exception("June previous_balance ({$jun['previous_balance']}) should equal May final_amount ({$expectedMayFinal})");
+        }
+
+        // 5. Edit opening_balance from ₹750 to ₹950 (+₹200) and reconcile -> May & June both increase by ₹200
+        $db->execute("UPDATE customers SET opening_balance = 950.00 WHERE id = ?", [$custId]);
+        $billingService->reconcileCustomerInvoices(1, $custId);
+        $mayRow = $db->fetchOne("SELECT previous_balance, final_amount FROM invoices WHERE id = ?", [$mayId]);
+        $junRow = $db->fetchOne("SELECT previous_balance FROM invoices WHERE id = ?", [(int)$jun['invoice_id']]);
+        if (abs((float)$mayRow['previous_balance'] - 700.00) > 0.01 || abs((float)$junRow['previous_balance'] - ($expectedMayFinal + 200.00)) > 0.01) {
+            throw new \Exception("Editing opening_balance failed to reconcile May/June invoices");
+        }
+
+        // 6. Void pre-invoice payment -> opening due increases by ₹250 again
+        $db->execute("DELETE FROM payments WHERE id = ?", [$prePayId]);
+        $billingService->reconcileCustomerInvoices(1, $custId);
+        $mayAfterVoid = $db->fetchOne("SELECT previous_balance FROM invoices WHERE id = ?", [$mayId]);
+        if (abs((float)$mayAfterVoid['previous_balance'] - 950.00) > 0.01) {
+            throw new \Exception("Voiding pre-invoice payment should restore May previous_balance to ₹950, got {$mayAfterVoid['previous_balance']}");
+        }
+    } finally {
+        $db->execute("DELETE FROM payments WHERE customer_id = ?", [$custId]);
+        $db->execute("DELETE FROM invoices WHERE customer_id = ?", [$custId]);
+        $db->execute("DELETE FROM daily_deliveries WHERE customer_id = ?", [$custId]);
+        $db->execute("DELETE FROM customer_subscriptions WHERE customer_id = ?", [$custId]);
+        $db->execute("DELETE FROM customers WHERE id = ?", [$custId]);
+    }
+}, $passed, $failed);
+
 echo "\n========================================================\n";
 echo "   TEST RESULTS: {$passed} PASSED, {$failed} FAILED\n";
 echo "========================================================\n";

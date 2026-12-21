@@ -33,6 +33,8 @@ class _CustomerCsvImportScreenState extends State<CustomerCsvImportScreen> {
     'Buffalo Qty (L)',
     'Buffalo Rate',
     'Buffalo Shift',
+    'Pending Balance',
+    'Pending Balance Note',
     'Status',
   ];
   String _sampleCsv = '';

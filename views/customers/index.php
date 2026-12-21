@@ -316,6 +316,8 @@
                     $importGuideCols[] = "{$gpPrefix} Rate";
                     $importGuideCols[] = "{$gpPrefix} Shift";
                 }
+                $importGuideCols[] = 'Pending Balance';
+                $importGuideCols[] = 'Pending Balance Note';
                 $importGuideCols[] = 'Status';
                 $remainingSlots = (int)($quota['remaining_slots'] ?? 0);
                 $maxAllowedSlots = (int)($quota['max_allowed'] ?? 0);
@@ -342,6 +344,7 @@
                 <div class="text-[10px] text-slate-500 pt-1">
                     • <strong>Quantities:</strong> Fill Qty for products taken (at least one product Qty &gt; 0 per row; leave unused blank).<br>
                     • <strong>Rates &amp; Shifts:</strong> Leave Rate blank for default catalog rate. Shift accepts <code>both</code>, <code>morning</code>, or <code>evening</code> (defaults to <code>both</code>).<br>
+                    • <strong>Pending Balance:</strong> Optional non-negative previous due amount. Leave blank on updates to keep existing balances unchanged.<br>
                     • <strong>Subscription Quota (<?= e($planLabel) ?>):</strong> <strong><?= $remainingSlots ?> remaining slot(s)</strong> (<?= $activeSlotsUsed ?> / <?= $maxAllowedSlots ?> active used).
                 </div>
             </div>

@@ -42,6 +42,7 @@ final class DashboardController
             'runSheetEvening' => $runSheetEvening,
             'todayLiters' => $todayLiters,
             'monthlyRevenue' => (float)($stats['billing_month']['total_billed'] ?? 0.0),
+            'openingPendingBalance' => (float)($stats['billing_month']['opening_pending_balance'] ?? 0.0),
             'unpaidInvoicesCount' => (int)($stats['unpaid_invoices_count'] ?? 0),
             'recentDeliveries' => $stats['recent_deliveries'] ?? [],
             'success' => Auth::flash('success'),
