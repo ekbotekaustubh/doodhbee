@@ -18,38 +18,63 @@ final class InvoiceController
         $year = (int)$request->get('year', (int)date('Y'));
         $month = (int)$request->get('month', (int)date('m'));
         $status = (string)$request->get('status', '');
+        $search = trim((string)$request->get('q', ''));
+        $page = max(1, (int)$request->get('page', 1));
+        $perPage = (int)$request->get('per_page', 25);
+        if (!in_array($perPage, [10, 25, 50, 100], true)) {
+            $perPage = 25;
+        }
 
-        // 1. Fetch invoices list via REST API
+        // 1. Fetch invoices list via REST API (paginated, search & KPI summary span whole dataset)
         $res = ApiClient::get('/api/invoices', [
             'year' => $year,
             'month' => $month,
             'status' => $status,
+            'q' => $search,
+            'page' => $page,
+            'per_page' => $perPage,
         ]);
         $invoices = $res['data'] ?? [];
+        $pagination = $res['meta']['pagination'] ?? [
+            'current_page' => $page,
+            'per_page' => $perPage,
+            'total_items' => count($invoices),
+            'total_pages' => 1,
+            'has_prev' => false,
+            'has_next' => false,
+        ];
 
-        // 2. Fetch customer list to determine total active customer count via REST API
-        $custRes = ApiClient::get('/api/customers', ['status' => 'active']);
-        $activeCustomersCount = count($custRes['data'] ?? []);
+        // 2. Fetch active customer count via REST API (meta total_count avoids fetching full rows)
+        $custRes = ApiClient::get('/api/customers', ['status' => 'active', 'page' => 1, 'per_page' => 1]);
+        $activeCustomersCount = (int)($custRes['meta']['total_count'] ?? count($custRes['data'] ?? []));
 
-        // Compute summaries (including partial payments)
-        $totalBilled = 0.0;
-        $totalPaid = 0.0;
-        $totalOutstanding = 0.0;
-        $unpaidCount = 0;
-        foreach ($invoices as $inv) {
-            $finalAmt = (float)($inv['final_amount'] ?? 0.0);
-            $paidAmt = isset($inv['paid_amount'])
-                ? (float)$inv['paid_amount']
-                : (($inv['payment_status'] ?? '') === 'paid' ? $finalAmt : 0.0);
-            $balDue = isset($inv['balance_due'])
-                ? (float)$inv['balance_due']
-                : max(0.0, round($finalAmt - $paidAmt, 2));
+        // Compute summaries across ALL matching invoices (prefer API meta.summary)
+        $apiSummary = $res['meta']['summary'] ?? null;
+        if (is_array($apiSummary)) {
+            $totalBilled = (float)($apiSummary['total_billed'] ?? 0.0);
+            $totalPaid = (float)($apiSummary['total_paid'] ?? 0.0);
+            $totalOutstanding = (float)($apiSummary['total_outstanding'] ?? 0.0);
+            $unpaidCount = (int)($apiSummary['unpaid_count'] ?? 0);
+        } else {
+            $totalBilled = 0.0;
+            $totalPaid = 0.0;
+            $totalOutstanding = 0.0;
+            $unpaidCount = 0;
+            foreach ($invoices as $inv) {
+                $finalAmt = (float)($inv['final_amount'] ?? 0.0);
+                $paidAmt = isset($inv['paid_amount'])
+                    ? (float)$inv['paid_amount']
+                    : (($inv['payment_status'] ?? '') === 'paid' ? $finalAmt : 0.0);
+                $balDue = isset($inv['balance_due'])
+                    ? (float)$inv['balance_due']
+                    : max(0.0, round($finalAmt - $paidAmt, 2));
 
-            $totalBilled += $finalAmt;
-            $totalPaid += $paidAmt;
-            $totalOutstanding += $balDue;
-            if (in_array(($inv['payment_status'] ?? ''), ['unpaid', 'partial'], true)) {
-                $unpaidCount++;
+                $totalBilled += $finalAmt;
+                $totalPaid += $paidAmt;
+                $totalOutstanding += $balDue;
+                if (in_array(($inv['payment_status'] ?? ''), ['unpaid', 'partial'], true)) {
+                    $unpaidCount++;
+                }
             }
         }
 
@@ -67,6 +92,9 @@ final class InvoiceController
             'year' => $year,
             'month' => $month,
             'selectedStatus' => $status,
+            'search' => $search,
+            'perPage' => $perPage,
+            'pagination' => $pagination,
             'totalBilled' => round($totalBilled, 2),
             'totalPaid' => round($totalPaid, 2),
             'totalOutstanding' => round($totalOutstanding, 2),

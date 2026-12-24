@@ -36,9 +36,27 @@ foreach ($invoices as $inv) {
         </form>
     </div>
 
-    <!-- Month / Year Selector & Filter Bar -->
+    <!-- Month / Year Selector, Search & Filter Bar -->
     <div class="bg-white rounded-2xl border border-slate-200 p-3 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-3">
         <form method="GET" action="<?= url('/invoices') ?>" class="w-full flex flex-wrap items-center gap-2">
+            <?php if (($perPage ?? 25) !== 25): ?>
+                <input type="hidden" name="per_page" value="<?= (int)$perPage ?>">
+            <?php endif; ?>
+
+            <!-- Search Across All Invoices -->
+            <div class="relative w-full sm:flex-1 sm:min-w-[220px]">
+                <input type="text" name="q" value="<?= e($search ?? '') ?>" placeholder="Search by name, phone, route, or bill #..." class="w-full pl-9 pr-8 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500">
+                <span class="absolute left-3 top-2.5 text-slate-400 text-xs">🔍</span>
+                <?php if (!empty($search)): ?>
+                    <?php
+                    $invClearParams = ['month' => $month, 'year' => $year];
+                    if (!empty($selectedStatus)) $invClearParams['status'] = $selectedStatus;
+                    if (($perPage ?? 25) !== 25) $invClearParams['per_page'] = $perPage;
+                    ?>
+                    <a href="<?= url('/invoices?' . http_build_query($invClearParams)) ?>" class="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 font-bold text-xs" title="Clear search">✕</a>
+                <?php endif; ?>
+            </div>
+
             <!-- Month Selector -->
             <select name="month" onchange="this.form.submit()" class="text-xs font-bold py-2 px-3 border border-slate-300 rounded-xl bg-slate-50">
                 <?php for ($m = 1; $m <= 12; $m++): ?>
@@ -84,8 +102,8 @@ foreach ($invoices as $inv) {
             <div class="text-xl font-black text-amber-700"><?= formatMoney($totalOutstanding ?? max(0, $totalBilled - $totalPaid)) ?></div>
         </div>
         <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm text-center">
-            <div class="text-[10px] font-bold uppercase text-purple-700">Bills Generated</div>
-            <div class="text-xl font-black text-purple-700"><?= count($invoices) ?> / <?= $activeCustomersCount ?></div>
+            <div class="text-[10px] font-bold uppercase text-purple-700"><?= !empty($search) ? 'Matching Bills' : 'Bills Generated' ?></div>
+            <div class="text-xl font-black text-purple-700"><?= (int)($pagination['total_items'] ?? count($invoices)) ?> / <?= $activeCustomersCount ?></div>
         </div>
     </div>
 
@@ -113,10 +131,13 @@ foreach ($invoices as $inv) {
             <div class="flex items-center gap-3">
                 <label class="flex items-center gap-2 cursor-pointer font-bold text-slate-800 select-none">
                     <input type="checkbox" :checked="isAllSelected()" @change="toggleSelectAll($event.target.checked)" class="w-4 h-4 rounded text-blue-600 border-slate-300 focus:ring-blue-500">
-                    <span>Select All (<?= count($invoices) ?>)</span>
+                    <span>Select All<?= (($pagination['total_pages'] ?? 1) > 1) ? ' on Page' : '' ?> (<?= count($invoices) ?>)</span>
                 </label>
+                <?php
+                $pageUnpaidCount = count(array_filter($invoices, static fn(array $r): bool => ($r['payment_status'] ?? '') !== 'paid'));
+                ?>
                 <button type="button" @click="selectOnlyUnpaid()" class="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-lg font-bold border border-amber-200 transition">
-                    ⚡ Select Unpaid Only (<?= $unpaidCount ?>)
+                    ⚡ Select Unpaid<?= (($pagination['total_pages'] ?? 1) > 1) ? ' on Page' : ' Only' ?> (<?= $pageUnpaidCount ?>)
                 </button>
                 <button type="button" x-show="selectedIds.length > 0" @click="selectedIds = []" class="text-slate-500 hover:text-slate-800 font-semibold underline">
                     Clear
@@ -134,9 +155,14 @@ foreach ($invoices as $inv) {
     <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden divide-y divide-slate-100">
         <?php if (empty($invoices)): ?>
             <div class="p-12 text-center">
-                <span class="text-4xl">📄</span>
-                <h3 class="text-base font-black text-slate-800 mt-2">No Invoices for <?= sprintf('%02d/%04d', $month, $year) ?></h3>
-                <p class="text-xs text-slate-500 mt-1">Click "Generate All Bills" above to calculate and issue invoices for this month.</p>
+                <span class="text-4xl"><?= !empty($search) ? '🔍' : '📄' ?></span>
+                <?php if (!empty($search)): ?>
+                    <h3 class="text-base font-black text-slate-800 mt-2">No Invoices Matching "<?= e($search) ?>"</h3>
+                    <p class="text-xs text-slate-500 mt-1">Try a different name, phone number, route, or bill #, or clear your search.</p>
+                <?php else: ?>
+                    <h3 class="text-base font-black text-slate-800 mt-2">No Invoices for <?= sprintf('%02d/%04d', $month, $year) ?></h3>
+                    <p class="text-xs text-slate-500 mt-1">Click "Generate All Bills" above to calculate and issue invoices for this month.</p>
+                <?php endif; ?>
             </div>
         <?php else: ?>
             <?php foreach ($invoices as $inv): ?>
@@ -243,6 +269,75 @@ foreach ($invoices as $inv) {
                     </div>
                 </div>
             <?php endforeach; ?>
+
+            <!-- Pagination Toolbar -->
+            <?php
+            $invPage = $pagination ?? ['current_page' => 1, 'per_page' => ($perPage ?? 25), 'total_items' => count($invoices), 'total_pages' => 1, 'has_prev' => false, 'has_next' => false];
+            $from = ($invPage['total_items'] > 0) ? ($invPage['current_page'] - 1) * $invPage['per_page'] + 1 : 0;
+            $to = min($invPage['total_items'], $invPage['current_page'] * $invPage['per_page']);
+            $total = (int)$invPage['total_items'];
+            $curPage = (int)$invPage['current_page'];
+            $totPages = (int)$invPage['total_pages'];
+            $curPerPage = (int)($perPage ?? 25);
+
+            $buildInvPageUrl = function (int $p, ?int $pp = null) use ($month, $year, $selectedStatus, $search, $curPerPage) {
+                $usePerPage = $pp ?? $curPerPage;
+                $params = [
+                    'month' => $month,
+                    'year' => $year,
+                ];
+                if (!empty($selectedStatus)) $params['status'] = $selectedStatus;
+                if (!empty($search)) $params['q'] = $search;
+                if ($usePerPage !== 25) $params['per_page'] = $usePerPage;
+                $params['page'] = $p;
+                return url('/invoices?' . http_build_query($params));
+            };
+            ?>
+            <div class="p-3.5 sm:p-4 bg-slate-50/80 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+                <div class="text-slate-600 font-medium">
+                    Showing <span class="font-bold text-slate-800"><?= $from ?></span> to <span class="font-bold text-slate-800"><?= $to ?></span> of <span class="font-bold text-slate-800"><?= $total ?></span> invoices
+                    <?php if (!empty($search)): ?>
+                        matching <span class="font-semibold text-blue-700">"<?= e($search) ?>"</span>
+                    <?php endif; ?>
+                </div>
+
+                <div class="flex items-center gap-3 flex-wrap justify-center">
+                    <div class="flex items-center gap-1.5 text-slate-500 font-bold">
+                        <span>Show:</span>
+                        <select onchange="location.href = this.value" class="py-1 px-2 border border-slate-300 rounded-lg text-xs font-bold bg-white text-slate-700 focus:ring-1 focus:ring-blue-500">
+                            <?php foreach ([10, 25, 50, 100] as $opt): ?>
+                                <option value="<?= $buildInvPageUrl(1, $opt) ?>" <?= $curPerPage === $opt ? 'selected' : '' ?>><?= $opt ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+
+                    <?php if ($totPages > 1): ?>
+                        <div class="flex items-center gap-1">
+                            <?php if (!empty($invPage['has_prev'])): ?>
+                                <a href="<?= $buildInvPageUrl($curPage - 1) ?>" class="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-100 font-bold shadow-xs">◀ Prev</a>
+                            <?php else: ?>
+                                <span class="px-2.5 py-1.5 bg-slate-100 border border-slate-200 rounded-lg text-slate-400 cursor-not-allowed">◀ Prev</span>
+                            <?php endif; ?>
+
+                            <?php
+                            $startPage = max(1, $curPage - 2);
+                            $endPage = min($totPages, $curPage + 2);
+                            for ($p = $startPage; $p <= $endPage; $p++):
+                            ?>
+                                <a href="<?= $buildInvPageUrl($p) ?>" class="px-3 py-1.5 rounded-lg font-bold <?= $p === $curPage ? 'bg-blue-600 text-white shadow-sm' : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-100' ?>">
+                                    <?= $p ?>
+                                </a>
+                            <?php endfor; ?>
+
+                            <?php if (!empty($invPage['has_next'])): ?>
+                                <a href="<?= $buildInvPageUrl($curPage + 1) ?>" class="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-100 font-bold shadow-xs">Next ▶</a>
+                            <?php else: ?>
+                                <span class="px-2.5 py-1.5 bg-slate-100 border border-slate-200 rounded-lg text-slate-400 cursor-not-allowed">Next ▶</span>
+                            <?php endif; ?>
+                        </div>
+                    <?php endif; ?>
+                </div>
+            </div>
         <?php endif; ?>
     </div>
 

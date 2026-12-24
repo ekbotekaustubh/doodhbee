@@ -27,40 +27,94 @@ final class InvoiceApiController extends ApiBaseController
         $month = (int)$request->get('month', date('n'));
         $year = (int)$request->get('year', date('Y'));
         $status = trim((string)$request->get('status', ''));
+        $search = trim((string)$request->get('q', ''));
         $customerId = (int)$request->get('customer_id', 0);
+        $paginateRequested = ($request->get('page') !== null || $request->get('per_page') !== null);
+        $page = max(1, (int)$request->get('page', 1));
+        $perPage = max(1, min(100, (int)$request->get('per_page', 25)));
 
-        $sql = "SELECT i.*, c.name as customer_name, c.phone as customer_phone, r.name as route_name
-                FROM invoices i
-                JOIN customers c ON c.id = i.customer_id
-                LEFT JOIN routes r ON r.id = c.route_id
-                WHERE i.tenant_id = ?";
+        $whereSql = " FROM invoices i
+                      JOIN customers c ON c.id = i.customer_id
+                      LEFT JOIN routes r ON r.id = c.route_id
+                      WHERE i.tenant_id = ?";
         $params = [$tenantId];
 
         if ($month > 0) {
-            $sql .= " AND i.billing_month = ?";
+            $whereSql .= " AND i.billing_month = ?";
             $params[] = $month;
         }
 
         if ($year > 0) {
-            $sql .= " AND i.billing_year = ?";
+            $whereSql .= " AND i.billing_year = ?";
             $params[] = $year;
         }
 
         if (!empty($status)) {
-            $sql .= " AND i.payment_status = ?";
+            $whereSql .= " AND i.payment_status = ?";
             $params[] = $status;
         }
 
         if ($customerId > 0) {
-            $sql .= " AND i.customer_id = ?";
+            $whereSql .= " AND i.customer_id = ?";
             $params[] = $customerId;
         }
 
-        $sql .= " ORDER BY i.billing_year DESC, i.billing_month DESC, r.name ASC, c.name ASC";
-        $invoices = $this->db->fetchAll($sql, $params);
+        if ($search !== '') {
+            $like = "%{$search}%";
+            $cleanId = ltrim($search, '#');
+            if ($cleanId !== '' && ctype_digit($cleanId)) {
+                $whereSql .= " AND (c.name LIKE ? OR c.phone LIKE ? OR c.address LIKE ? OR r.name LIKE ? OR i.id = ?)";
+                array_push($params, $like, $like, $like, $like, (int)$cleanId);
+            } else {
+                $whereSql .= " AND (c.name LIKE ? OR c.phone LIKE ? OR c.address LIKE ? OR r.name LIKE ?)";
+                array_push($params, $like, $like, $like, $like);
+            }
+        }
 
-        $invoiceIds = array_map(fn($r) => (int)$r['id'], $invoices);
-        $summaries = $this->billingService->getInvoicePaymentSummariesBatch($tenantId, $invoiceIds);
+        // Compute summary totals across ALL matching invoices (not just the current page)
+        $allMatching = $this->db->fetchAll(
+            "SELECT i.id, i.final_amount, i.payment_status" . $whereSql,
+            $params
+        );
+        $totalItems = count($allMatching);
+        $allInvoiceIds = array_map(static fn(array $r): int => (int)$r['id'], $allMatching);
+        $summaries = $this->billingService->getInvoicePaymentSummariesBatch($tenantId, $allInvoiceIds);
+
+        $totalBilled = 0.0;
+        $totalPaid = 0.0;
+        $totalOutstanding = 0.0;
+        $unpaidCount = 0;
+        foreach ($allMatching as $m) {
+            $invId = (int)$m['id'];
+            $finalAmt = (float)($m['final_amount'] ?? 0.0);
+            $summary = $summaries[$invId] ?? [
+                'paid_amount' => ($m['payment_status'] ?? '') === 'paid' ? $finalAmt : 0.0,
+                'balance_due' => ($m['payment_status'] ?? '') === 'paid' ? 0.0 : $finalAmt,
+            ];
+            $totalBilled += $finalAmt;
+            $totalPaid += (float)$summary['paid_amount'];
+            $totalOutstanding += (float)$summary['balance_due'];
+            if (in_array(($m['payment_status'] ?? ''), ['unpaid', 'partial'], true)) {
+                $unpaidCount++;
+            }
+        }
+
+        $sql = "SELECT i.*, c.name as customer_name, c.phone as customer_phone, r.name as route_name"
+             . $whereSql
+             . " ORDER BY i.billing_year DESC, i.billing_month DESC, r.name ASC, c.name ASC";
+
+        if ($paginateRequested) {
+            $totalPages = max(1, (int)ceil($totalItems / $perPage));
+            $page = min($page, $totalPages);
+            $offset = ($page - 1) * $perPage;
+            $sql .= " LIMIT {$perPage} OFFSET {$offset}";
+        } else {
+            $totalPages = 1;
+            $page = 1;
+            $perPage = max(1, $totalItems);
+        }
+
+        $invoices = $this->db->fetchAll($sql, $params);
 
         foreach ($invoices as &$inv) {
             $invId = (int)$inv['id'];
@@ -88,9 +142,24 @@ final class InvoiceApiController extends ApiBaseController
         unset($inv);
 
         $this->jsonSuccess($invoices, 'Invoices retrieved', 200, [
-            'total_count' => count($invoices),
+            'total_count' => $totalItems,
             'month' => $month,
             'year' => $year,
+            'q' => $search,
+            'summary' => [
+                'total_billed' => round($totalBilled, 2),
+                'total_paid' => round($totalPaid, 2),
+                'total_outstanding' => round($totalOutstanding, 2),
+                'unpaid_count' => $unpaidCount,
+            ],
+            'pagination' => [
+                'current_page' => $page,
+                'per_page' => $perPage,
+                'total_items' => $totalItems,
+                'total_pages' => $totalPages,
+                'has_prev' => $page > 1,
+                'has_next' => $page < $totalPages,
+            ],
         ]);
     }
 

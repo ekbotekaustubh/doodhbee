@@ -40,97 +40,120 @@ final class CustomerApiController extends ApiBaseController
         $routeId = (int)$request->get('route_id', 0);
         $status = trim((string)$request->get('status', ''));
         $milkType = trim((string)$request->get('milk_type', ''));
+        $paginateRequested = ($request->get('page') !== null || $request->get('per_page') !== null);
+        $page = max(1, (int)$request->get('page', 1));
+        $perPage = max(1, min(100, (int)$request->get('per_page', 25)));
 
-        $sql = "SELECT c.*, r.name AS route_name 
-                FROM customers c 
-                LEFT JOIN routes r ON r.id = c.route_id 
-                WHERE c.tenant_id = ?";
+        $whereSql = " FROM customers c 
+                      LEFT JOIN routes r ON r.id = c.route_id 
+                      WHERE c.tenant_id = ?";
         $params = [$tenantId];
 
         if (!empty($search)) {
-            $sql .= " AND (c.name LIKE ? OR c.phone LIKE ? OR c.address LIKE ?)";
+            $whereSql .= " AND (c.name LIKE ? OR c.phone LIKE ? OR c.address LIKE ? OR r.name LIKE ?)";
+            $params[] = "%{$search}%";
             $params[] = "%{$search}%";
             $params[] = "%{$search}%";
             $params[] = "%{$search}%";
         }
 
         if ($routeId > 0) {
-            $sql .= " AND c.route_id = ?";
+            $whereSql .= " AND c.route_id = ?";
             $params[] = $routeId;
         } elseif (!empty($route)) {
             if (is_numeric($route)) {
-                $sql .= " AND (c.route_id = ? OR r.name = ?)";
+                $whereSql .= " AND (c.route_id = ? OR r.name = ?)";
                 $params[] = (int)$route;
                 $params[] = $route;
             } else {
-                $sql .= " AND r.name = ?";
+                $whereSql .= " AND r.name = ?";
                 $params[] = $route;
             }
         }
 
         if (!empty($status)) {
-            $sql .= " AND c.status = ?";
+            $whereSql .= " AND c.status = ?";
             $params[] = $status;
         }
 
         if (!empty($milkType)) {
             if ($milkType === 'both') {
-                $sql .= " AND (c.milk_types LIKE '%cow%' AND c.milk_types LIKE '%buffalo%')";
+                $whereSql .= " AND (c.milk_types LIKE '%cow%' AND c.milk_types LIKE '%buffalo%')";
             } elseif ($milkType === 'cow') {
-                $sql .= " AND c.milk_types LIKE '%cow%'";
+                $whereSql .= " AND c.milk_types LIKE '%cow%'";
             } elseif ($milkType === 'buffalo') {
-                $sql .= " AND c.milk_types LIKE '%buffalo%'";
+                $whereSql .= " AND c.milk_types LIKE '%buffalo%'";
             }
         }
 
-        $sql .= " ORDER BY r.name ASC, c.name ASC";
+        $totalItems = (int)$this->db->fetchValue("SELECT COUNT(*)" . $whereSql, $params);
+
+        $sql = "SELECT c.*, r.name AS route_name" . $whereSql . " ORDER BY r.name ASC, c.name ASC";
+        if ($paginateRequested) {
+            $totalPages = max(1, (int)ceil($totalItems / $perPage));
+            $page = min($page, $totalPages);
+            $offset = ($page - 1) * $perPage;
+            $sql .= " LIMIT {$perPage} OFFSET {$offset}";
+        } else {
+            $totalPages = 1;
+            $page = 1;
+            $perPage = max(1, $totalItems);
+        }
+
         $customers = $this->db->fetchAll($sql, $params);
 
-        // Fetch subscriptions for all customers
-        $subscriptions = $this->db->fetchAll(
-            "SELECT cs.*, p.name as product_name, p.code as product_code, p.unit, p.default_rate as product_default_rate,
-                    COALESCE(cs.custom_rate, p.default_rate) as effective_rate
-             FROM customer_subscriptions cs
-             JOIN products p ON p.id = cs.product_id
-             WHERE cs.tenant_id = ? AND cs.is_active = 1",
-            [$tenantId]
-        );
-
         $subsMap = [];
-        foreach ($subscriptions as $s) {
-            $subsMap[(int)$s['customer_id']][] = [
-                'id' => (int)$s['id'],
-                'product_id' => (int)$s['product_id'],
-                'product_name' => $s['product_name'],
-                'product_code' => $s['product_code'],
-                'unit' => $s['unit'],
-                'default_quantity' => (float)$s['default_quantity'],
-                'custom_rate' => $s['custom_rate'] !== null ? (float)$s['custom_rate'] : null,
-                'effective_rate' => (float)$s['effective_rate'],
-                'product_default_rate' => (float)$s['product_default_rate'],
-                'shift' => $s['shift'],
-            ];
-        }
-
-        // Fetch net balance due per customer (total billed charges - total payments)
-        $chargesRows = $this->db->fetchAll(
-            "SELECT customer_id, COALESCE(SUM(milk_subtotal + additional_charges_total + tax_amount), 0) AS total_billed
-             FROM invoices WHERE tenant_id = ? GROUP BY customer_id",
-            [$tenantId]
-        );
         $billedMap = [];
-        foreach ($chargesRows as $cr) {
-            $billedMap[(int)$cr['customer_id']] = (float)$cr['total_billed'];
-        }
-
-        $paidRows = $this->db->fetchAll(
-            "SELECT customer_id, COALESCE(SUM(amount), 0) AS total_paid
-             FROM payments WHERE tenant_id = ? GROUP BY customer_id",
-            [$tenantId]
-        );
         $paidMap = [];
-        foreach ($paidRows as $pr) {
-            $paidMap[(int)$pr['customer_id']] = (float)$pr['total_paid'];
+
+        if (!empty($customers)) {
+            $customerIds = array_map(static fn(array $r): int => (int)$r['id'], $customers);
+            $idPlaceholders = implode(',', array_fill(0, count($customerIds), '?'));
+            $idParams = array_merge([$tenantId], $customerIds);
+
+            // Fetch active subscriptions for returned customers
+            $subscriptions = $this->db->fetchAll(
+                "SELECT cs.*, p.name as product_name, p.code as product_code, p.unit, p.default_rate as product_default_rate,
+                        COALESCE(cs.custom_rate, p.default_rate) as effective_rate
+                 FROM customer_subscriptions cs
+                 JOIN products p ON p.id = cs.product_id
+                 WHERE cs.tenant_id = ? AND cs.is_active = 1 AND cs.customer_id IN ({$idPlaceholders})",
+                $idParams
+            );
+
+            foreach ($subscriptions as $s) {
+                $subsMap[(int)$s['customer_id']][] = [
+                    'id' => (int)$s['id'],
+                    'product_id' => (int)$s['product_id'],
+                    'product_name' => $s['product_name'],
+                    'product_code' => $s['product_code'],
+                    'unit' => $s['unit'],
+                    'default_quantity' => (float)$s['default_quantity'],
+                    'custom_rate' => $s['custom_rate'] !== null ? (float)$s['custom_rate'] : null,
+                    'effective_rate' => (float)$s['effective_rate'],
+                    'product_default_rate' => (float)$s['product_default_rate'],
+                    'shift' => $s['shift'],
+                ];
+            }
+
+            // Fetch net balance due per customer (total billed charges - total payments)
+            $chargesRows = $this->db->fetchAll(
+                "SELECT customer_id, COALESCE(SUM(milk_subtotal + additional_charges_total + tax_amount), 0) AS total_billed
+                 FROM invoices WHERE tenant_id = ? AND customer_id IN ({$idPlaceholders}) GROUP BY customer_id",
+                $idParams
+            );
+            foreach ($chargesRows as $cr) {
+                $billedMap[(int)$cr['customer_id']] = (float)$cr['total_billed'];
+            }
+
+            $paidRows = $this->db->fetchAll(
+                "SELECT customer_id, COALESCE(SUM(amount), 0) AS total_paid
+                 FROM payments WHERE tenant_id = ? AND customer_id IN ({$idPlaceholders}) GROUP BY customer_id",
+                $idParams
+            );
+            foreach ($paidRows as $pr) {
+                $paidMap[(int)$pr['customer_id']] = (float)$pr['total_paid'];
+            }
         }
 
         foreach ($customers as &$c) {
@@ -147,8 +170,16 @@ final class CustomerApiController extends ApiBaseController
         $quota = $this->quotaService->getTenantQuota($tenantId);
 
         $this->jsonSuccess($customers, 'Customers retrieved', 200, [
-            'total_count' => count($customers),
+            'total_count' => $totalItems,
             'quota' => $quota,
+            'pagination' => [
+                'current_page' => $page,
+                'per_page' => $perPage,
+                'total_items' => $totalItems,
+                'total_pages' => $totalPages,
+                'has_prev' => $page > 1,
+                'has_next' => $page < $totalPages,
+            ],
         ]);
     }
 

@@ -18,7 +18,15 @@
                 <span>📄 Sample CSV</span>
             </a>
 
-            <a href="<?= url('/customers/export' . (!empty($_SERVER['QUERY_STRING']) ? '?' . e($_SERVER['QUERY_STRING']) : '')) ?>" class="tap-target px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold border border-slate-300 transition flex items-center gap-1.5 whitespace-nowrap" title="Export customers to CSV file">
+            <?php
+            $exportParams = [];
+            if (!empty($search)) $exportParams['q'] = $search;
+            if (!empty($selectedRoute)) $exportParams['route'] = $selectedRoute;
+            if (!empty($selectedStatus)) $exportParams['status'] = $selectedStatus;
+            if (!empty($selectedMilkType)) $exportParams['milk_type'] = $selectedMilkType;
+            $exportQuery = !empty($exportParams) ? '?' . http_build_query($exportParams) : '';
+            ?>
+            <a href="<?= url('/customers/export' . $exportQuery) ?>" class="tap-target px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold border border-slate-300 transition flex items-center gap-1.5 whitespace-nowrap" title="Export customers to CSV file">
                 <span>📤 Export CSV</span>
             </a>
 
@@ -76,9 +84,23 @@
     <!-- Filter & Search Bar -->
     <div class="bg-white rounded-2xl border border-slate-200 p-3 shadow-sm flex flex-col sm:flex-row items-center gap-2">
         <form method="GET" action="<?= url('/customers') ?>" class="w-full flex flex-col sm:flex-row items-center gap-2">
+            <?php if (($perPage ?? 25) !== 25): ?>
+                <input type="hidden" name="per_page" value="<?= (int)$perPage ?>">
+            <?php endif; ?>
             <div class="relative w-full sm:flex-1">
-                <input type="text" name="q" value="<?= e($search) ?>" placeholder="Search by name, phone, address..." class="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500">
+                <input type="text" name="q" value="<?= e($search) ?>" placeholder="Search by name, phone, address, or route..." class="w-full pl-9 pr-8 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500">
                 <span class="absolute left-3 top-2.5 text-slate-400 text-xs">🔍</span>
+                <?php if (!empty($search)): ?>
+                    <?php
+                    $clearParams = [];
+                    if (!empty($selectedRoute)) $clearParams['route'] = $selectedRoute;
+                    if (!empty($selectedStatus)) $clearParams['status'] = $selectedStatus;
+                    if (!empty($selectedMilkType)) $clearParams['milk_type'] = $selectedMilkType;
+                    if (($perPage ?? 25) !== 25) $clearParams['per_page'] = $perPage;
+                    $clearUrl = url('/customers' . (!empty($clearParams) ? '?' . http_build_query($clearParams) : ''));
+                    ?>
+                    <a href="<?= $clearUrl ?>" class="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 font-bold text-xs" title="Clear search">✕</a>
+                <?php endif; ?>
             </div>
 
             <select name="route" onchange="this.form.submit()" class="w-full sm:w-44 text-xs font-bold py-2 px-3 border border-slate-300 rounded-xl bg-slate-50">
@@ -193,6 +215,74 @@
                     </div>
                 </div>
             <?php endforeach; ?>
+
+            <!-- Pagination Toolbar -->
+            <?php
+            $custPage = $pagination ?? ['current_page' => 1, 'per_page' => ($perPage ?? 25), 'total_items' => count($customers), 'total_pages' => 1, 'has_prev' => false, 'has_next' => false];
+            $from = ($custPage['total_items'] > 0) ? ($custPage['current_page'] - 1) * $custPage['per_page'] + 1 : 0;
+            $to = min($custPage['total_items'], $custPage['current_page'] * $custPage['per_page']);
+            $total = (int)$custPage['total_items'];
+            $curPage = (int)$custPage['current_page'];
+            $totPages = (int)$custPage['total_pages'];
+            $curPerPage = (int)($perPage ?? 25);
+
+            $buildCustPageUrl = function (int $p, ?int $pp = null) use ($search, $selectedRoute, $selectedStatus, $selectedMilkType, $curPerPage) {
+                $usePerPage = $pp ?? $curPerPage;
+                $params = [];
+                if (!empty($search)) $params['q'] = $search;
+                if (!empty($selectedRoute)) $params['route'] = $selectedRoute;
+                if (!empty($selectedStatus)) $params['status'] = $selectedStatus;
+                if (!empty($selectedMilkType)) $params['milk_type'] = $selectedMilkType;
+                if ($usePerPage !== 25) $params['per_page'] = $usePerPage;
+                $params['page'] = $p;
+                return url('/customers?' . http_build_query($params));
+            };
+            ?>
+            <div class="p-3.5 sm:p-4 bg-slate-50/80 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+                <div class="text-slate-600 font-medium">
+                    Showing <span class="font-bold text-slate-800"><?= $from ?></span> to <span class="font-bold text-slate-800"><?= $to ?></span> of <span class="font-bold text-slate-800"><?= $total ?></span> customers
+                    <?php if (!empty($search)): ?>
+                        matching <span class="font-semibold text-blue-700">"<?= e($search) ?>"</span>
+                    <?php endif; ?>
+                </div>
+
+                <div class="flex items-center gap-3 flex-wrap justify-center">
+                    <div class="flex items-center gap-1.5 text-slate-500 font-bold">
+                        <span>Show:</span>
+                        <select onchange="location.href = this.value" class="py-1 px-2 border border-slate-300 rounded-lg text-xs font-bold bg-white text-slate-700 focus:ring-1 focus:ring-blue-500">
+                            <?php foreach ([10, 25, 50, 100] as $opt): ?>
+                                <option value="<?= $buildCustPageUrl(1, $opt) ?>" <?= $curPerPage === $opt ? 'selected' : '' ?>><?= $opt ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+
+                    <?php if ($totPages > 1): ?>
+                        <div class="flex items-center gap-1">
+                            <?php if (!empty($custPage['has_prev'])): ?>
+                                <a href="<?= $buildCustPageUrl($curPage - 1) ?>" class="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-100 font-bold shadow-xs">◀ Prev</a>
+                            <?php else: ?>
+                                <span class="px-2.5 py-1.5 bg-slate-100 border border-slate-200 rounded-lg text-slate-400 cursor-not-allowed">◀ Prev</span>
+                            <?php endif; ?>
+
+                            <?php
+                            $startPage = max(1, $curPage - 2);
+                            $endPage = min($totPages, $curPage + 2);
+                            for ($p = $startPage; $p <= $endPage; $p++):
+                            ?>
+                                <a href="<?= $buildCustPageUrl($p) ?>" class="px-3 py-1.5 rounded-lg font-bold <?= $p === $curPage ? 'bg-blue-600 text-white shadow-sm' : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-100' ?>">
+                                    <?= $p ?>
+                                </a>
+                            <?php endfor; ?>
+
+                            <?php if (!empty($custPage['has_next'])): ?>
+                                <a href="<?= $buildCustPageUrl($curPage + 1) ?>" class="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-100 font-bold shadow-xs">Next ▶</a>
+                            <?php else: ?>
+                                <span class="px-2.5 py-1.5 bg-slate-100 border border-slate-200 rounded-lg text-slate-400 cursor-not-allowed">Next ▶</span>
+                            <?php endif; ?>
+                        </div>
+                    <?php endif; ?>
+                </div>
+            </div>
         <?php endif; ?>
     </div>
 </div>

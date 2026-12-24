@@ -19,16 +19,31 @@ final class CustomerController
         $route = trim((string)$request->get('route', ''));
         $status = trim((string)$request->get('status', ''));
         $milkType = trim((string)$request->get('milk_type', ''));
+        $page = max(1, (int)$request->get('page', 1));
+        $perPage = (int)$request->get('per_page', 25);
+        if (!in_array($perPage, [10, 25, 50, 100], true)) {
+            $perPage = 25;
+        }
 
-        // 1. Fetch customer list via REST API
+        // 1. Fetch customer list via REST API (paginated, search runs across whole dataset)
         $res = ApiClient::get('/api/customers', [
             'q' => $search,
             'route' => $route,
             'status' => $status,
             'milk_type' => $milkType,
+            'page' => $page,
+            'per_page' => $perPage,
         ]);
         $customers = $res['data'] ?? [];
         $quota = $res['meta']['quota'] ?? null;
+        $pagination = $res['meta']['pagination'] ?? [
+            'current_page' => $page,
+            'per_page' => $perPage,
+            'total_items' => count($customers),
+            'total_pages' => 1,
+            'has_prev' => false,
+            'has_next' => false,
+        ];
 
         // 2. Fetch routes and products via REST API
         $routesRes = ApiClient::get('/api/customers/routes');
@@ -51,6 +66,8 @@ final class CustomerController
             'selectedRoute' => $route,
             'selectedStatus' => $status,
             'selectedMilkType' => $milkType,
+            'perPage' => $perPage,
+            'pagination' => $pagination,
             'quota' => $quota,
             'success' => Auth::flash('success'),
             'error' => Auth::flash('error'),
