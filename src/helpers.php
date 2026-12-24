@@ -25,6 +25,15 @@ function formatMoney(float|int|string|null $amount = 0, ?string $symbol = '₹')
     return ($symbol ?? '₹') . number_format((float)($amount ?? 0), 2);
 }
 
+function formatQty(float|int|string|null $quantity = 0): string
+{
+    $rounded = round((float)($quantity ?? 0), 2);
+    if ($rounded == 0.0) {
+        return '0';
+    }
+    return rtrim(rtrim(number_format($rounded, 2, '.', ','), '0'), '.');
+}
+
 function formatDate(?string $date, string $format = 'd M Y'): string
 {
     if (empty($date)) {

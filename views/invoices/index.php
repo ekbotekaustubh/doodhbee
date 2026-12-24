@@ -164,7 +164,7 @@ foreach ($invoices as $inv) {
                                 </span>
                             </div>
                             <p class="text-xs text-slate-500 mt-0.5">
-                                Phone: <?= e($inv['customer_phone']) ?> • Billed Liters: <strong><?= number_format((float)$inv['total_units'], 1) ?> L</strong>
+                                Phone: <?= e($inv['customer_phone']) ?> • Billed Liters: <strong><?= formatQty($inv['total_units']) ?> L</strong>
                             </p>
                             <div class="text-[11px] text-slate-500 mt-1 flex items-center gap-2 flex-wrap">
                                 <span>Milk Subtotal: <strong><?= formatMoney($inv['milk_subtotal']) ?></strong></span>

@@ -38,3 +38,14 @@ bool parseBool(dynamic value, [bool fallback = false]) {
   if (str == '0' || str == 'false' || str == 'no') return false;
   return fallback;
 }
+
+/// Formats a quantity with up to 2 decimal places, trimming trailing zeros
+/// (e.g. 1.0 -> "1", 1.5 -> "1.5", 1.25 -> "1.25").
+String formatQty(num value) {
+  final rounded = (value * 100).round() / 100.0;
+  if (rounded == 0) return '0';
+  final str = rounded.toStringAsFixed(2);
+  if (str.endsWith('.00')) return str.substring(0, str.length - 3);
+  if (str.endsWith('0')) return str.substring(0, str.length - 1);
+  return str;
+}

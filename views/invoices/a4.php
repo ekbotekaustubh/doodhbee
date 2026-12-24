@@ -315,7 +315,7 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
                         </tr>
                         <tr class="text-emerald">
                             <td>✓ Delivered Days:</td>
-                            <td style="text-align: right;"><?= $breakdown['delivered_days'] ?? 0 ?> Days (<?= number_format((float)$invoice['total_units'], 1) ?> Liters)</td>
+                            <td style="text-align: right;"><?= $breakdown['delivered_days'] ?? 0 ?> Days (<?= formatQty($invoice['total_units']) ?> Liters)</td>
                         </tr>
                         <tr class="text-rose">
                             <td>✗ Missed / Skipped Days:</td>
@@ -350,7 +350,7 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
                             <div class="item-desc">Tracked on daily run-sheet (Zero charges on skipped days)</div>
                         </td>
                         <td style="text-align: center; font-family: 'DejaVu Sans', sans-serif;"><?= formatMoney($prod['unit_price']) ?> / <?= e($prod['unit']) ?></td>
-                        <td style="text-align: center; font-weight: bold;"><?= number_format((float)$prod['total_units'], 2) ?> <?= e($prod['unit']) ?></td>
+                        <td style="text-align: center; font-weight: bold;"><?= formatQty($prod['total_units']) ?> <?= e($prod['unit']) ?></td>
                         <td style="text-align: right; font-weight: bold;"><?= formatMoney($prod['subtotal']) ?></td>
                     </tr>
                 <?php endforeach; ?>
@@ -361,7 +361,7 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
                         <div class="item-desc">Actual deliveries tracked on daily run-sheet (Zero charges on skipped days)</div>
                     </td>
                     <td style="text-align: center; font-family: 'DejaVu Sans', sans-serif;"><?= formatMoney($breakdown['customer_rate'] ?? 65.00) ?> / L</td>
-                    <td style="text-align: center; font-weight: bold;"><?= number_format((float)$invoice['total_units'], 2) ?> L</td>
+                    <td style="text-align: center; font-weight: bold;"><?= formatQty($invoice['total_units']) ?> L</td>
                     <td style="text-align: right; font-weight: bold;"><?= formatMoney($invoice['milk_subtotal']) ?></td>
                 </tr>
             <?php endif; ?>
@@ -376,7 +376,7 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
                         <td style="text-align: center; font-family: 'DejaVu Sans', sans-serif;"><?= formatMoney($ch['rate']) ?></td>
                         <td style="text-align: center; font-family: 'DejaVu Sans', sans-serif;">
                             <?= match($ch['type']) {
-                                'per_liter' => number_format((float)$invoice['total_units'], 1) . ' L',
+                                'per_liter' => formatQty($invoice['total_units']) . ' L',
                                 'per_delivery_day' => ($breakdown['distinct_delivered_days'] ?? $breakdown['delivered_days'] ?? 0) . ' Days',
                                 default => '1 Month',
                             } ?>
@@ -482,7 +482,7 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
                         echo "<td style=\"background-color: {$bg};{$borderStyle}\">";
                         echo "<div style=\"font-size: 7.5px; font-weight: bold; color: {$dayColor};\">{$d}</div>";
                         if ($st === 'delivered') {
-                            echo "<div style=\"font-size: 8px; font-weight: bold; color: {$qtyColor}; line-height: 1.05;\">" . number_format($q, 1) . " L</div>";
+                            echo "<div style=\"font-size: 8px; font-weight: bold; color: {$qtyColor}; line-height: 1.05;\">" . formatQty($q) . " L</div>";
                         } elseif ($st === 'skipped') {
                             echo "<div style=\"font-size: 7.5px; font-weight: bold; color: {$qtyColor}; line-height: 1.05;\">0.0 L</div>";
                             echo "<div style=\"font-size: 6.5px; font-weight: 800; color: {$qtyColor}; text-transform: uppercase; line-height: 1;\">SKIP</div>";

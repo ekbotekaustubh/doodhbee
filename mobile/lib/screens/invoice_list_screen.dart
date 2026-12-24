@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../core/api/api_client.dart';
 import '../core/constants/api_constants.dart';
+import '../core/utils/json_parsers.dart';
 import '../models/invoice.dart';
 import 'invoice_detail_screen.dart';
 
@@ -255,8 +256,8 @@ class _InvoiceListScreenState extends State<InvoiceListScreen> {
                                 title: Text(inv.customerName, style: const TextStyle(fontWeight: FontWeight.bold)),
                                 subtitle: Text(
                                   inv.previousBalance > 0
-                                      ? '${inv.totalUnits.toStringAsFixed(1)} Units • Prev Due: ₹${inv.previousBalance.toStringAsFixed(0)}'
-                                      : '${inv.totalUnits.toStringAsFixed(1)} Units • Phone: ${inv.customerPhone}',
+                                      ? '${formatQty(inv.totalUnits)} Units • Prev Due: ₹${inv.previousBalance.toStringAsFixed(0)}'
+                                      : '${formatQty(inv.totalUnits)} Units • Phone: ${inv.customerPhone}',
                                 ),
                                 trailing: Column(
                                   mainAxisAlignment: MainAxisAlignment.center,

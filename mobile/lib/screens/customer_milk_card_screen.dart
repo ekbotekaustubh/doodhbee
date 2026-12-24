@@ -457,7 +457,7 @@ class _CustomerMilkCardScreenState extends State<CustomerMilkCardScreen> {
                     spacing: 12,
                     runSpacing: 8,
                     children: [
-                      _kpiItem('Total Litres', '${totalLitres.toStringAsFixed(1)} L', const Color(0xFF0284C7)),
+                      _kpiItem('Total Litres', '${formatQty(totalLitres)} L', const Color(0xFF0284C7)),
                       _kpiItem('Delivered', '$delShifts shifts', const Color(0xFF059669)),
                       _kpiItem('Skipped', '$skipShifts shifts', const Color(0xFFDC2626)),
                       _kpiItem('Vacation', '$leaveShifts shifts', const Color(0xFFD97706)),
@@ -572,7 +572,7 @@ class _CustomerMilkCardScreenState extends State<CustomerMilkCardScreen> {
                                     ],
                                   ),
                                   Text(
-                                    '${dayQty.toStringAsFixed(1)} L',
+                                    '${formatQty(dayQty)} L',
                                     style: const TextStyle(fontWeight: FontWeight.w900, color: Color(0xFF0284C7)),
                                   ),
                                 ],
@@ -641,7 +641,7 @@ class _CustomerMilkCardScreenState extends State<CustomerMilkCardScreen> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Text(
-                                'Month Total: ${totalLitres.toStringAsFixed(1)} Litres',
+                                'Month Total: ${formatQty(totalLitres)} Litres',
                                 style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
                               ),
                               Text(
@@ -746,9 +746,9 @@ class _CustomerMilkCardScreenState extends State<CustomerMilkCardScreen> {
               children: [
                 InkWell(
                   onTap: () {
-                    if (qty >= 0.5) {
+                    if (qty >= 0.25) {
                       setState(() {
-                        shiftMap['quantity'] = double.parse((qty - 0.5).toStringAsFixed(1));
+                        shiftMap['quantity'] = double.parse((qty - 0.25).toStringAsFixed(2));
                       });
                       onChanged();
                     }
@@ -761,14 +761,14 @@ class _CustomerMilkCardScreenState extends State<CustomerMilkCardScreen> {
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                   child: Text(
-                    '${qty.toStringAsFixed(1)}L',
+                    '${formatQty(qty)}L',
                     style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
                   ),
                 ),
                 InkWell(
                   onTap: () {
                     setState(() {
-                      shiftMap['quantity'] = double.parse((qty + 0.5).toStringAsFixed(1));
+                      shiftMap['quantity'] = double.parse((qty + 0.25).toStringAsFixed(2));
                     });
                     onChanged();
                   },

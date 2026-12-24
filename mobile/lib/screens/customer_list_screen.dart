@@ -256,8 +256,8 @@ class _CustomerListScreenState extends State<CustomerListScreen> {
                                     const SizedBox(height: 2),
                                     Text(
                                       c.balanceDue > 0.009
-                                          ? 'Daily: ${c.totalDailyQuantity.toStringAsFixed(1)}L (${c.milkTypes}) • Due: ₹${c.balanceDue.toStringAsFixed(0)}'
-                                          : 'Daily: ${c.totalDailyQuantity.toStringAsFixed(1)}L (${c.milkTypes})',
+                                          ? 'Daily: ${formatQty(c.totalDailyQuantity)}L (${c.milkTypes}) • Due: ₹${c.balanceDue.toStringAsFixed(0)}'
+                                          : 'Daily: ${formatQty(c.totalDailyQuantity)}L (${c.milkTypes})',
                                       style: TextStyle(
                                         fontSize: 11,
                                         fontWeight: FontWeight.bold,

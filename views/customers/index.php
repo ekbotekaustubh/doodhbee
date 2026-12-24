@@ -159,13 +159,13 @@
                                             <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 text-slate-800 text-[11px] font-bold border border-slate-200">
                                                 <span><?= $cs['product_code'] === 'buffalo' ? '🐃' : ($cs['product_code'] === 'cow' ? '🐄' : ($cs['product_code'] === 'paneer' ? '🧀' : '🥛')) ?></span>
                                                 <span><?= e($cs['product_name']) ?>:</span>
-                                                <strong class="text-slate-900"><?= number_format((float)$cs['default_quantity'], 1) ?> <?= e($cs['unit']) ?></strong>
+                                                <strong class="text-slate-900"><?= formatQty($cs['default_quantity']) ?> <?= e($cs['unit']) ?></strong>
                                                 <span class="text-slate-400 font-normal">(@ <?= formatMoney($cs['effective_rate'] ?? $cs['custom_rate'] ?? $cs['product_default_rate'] ?? 0) ?>)</span>
                                             </span>
                                         <?php endforeach; ?>
                                     </div>
                                     <span>•</span>
-                                    <span>Daily Total: <strong class="text-slate-900"><?= number_format((float)$custTotalQty, 1) ?> Units</strong></span>
+                                    <span>Daily Total: <strong class="text-slate-900"><?= formatQty($custTotalQty) ?> Units</strong></span>
                                 <?php else: ?>
                                     <span class="text-slate-400 italic text-xs">No active subscriptions</span>
                                 <?php endif; ?>

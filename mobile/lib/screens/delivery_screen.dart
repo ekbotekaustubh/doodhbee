@@ -7,6 +7,7 @@ import '../core/api/auth_service.dart';
 import '../core/constants/api_constants.dart';
 import '../core/database/database_helper.dart';
 import '../core/sync/sync_engine.dart';
+import '../core/utils/json_parsers.dart';
 import '../models/delivery_item.dart';
 import 'customer_milk_card_screen.dart';
 import 'login_screen.dart';
@@ -201,21 +202,21 @@ class _DeliveryScreenState extends State<DeliveryScreen> {
                       IconButton.filledTonal(
                         icon: const Icon(Icons.remove),
                         onPressed: () {
-                          if (tempQty >= 0.5) {
-                            setModalState(() => tempQty = double.parse((tempQty - 0.5).toStringAsFixed(1)));
+                          if (tempQty >= 0.25) {
+                            setModalState(() => tempQty = double.parse((tempQty - 0.25).toStringAsFixed(2)));
                           }
                         },
                       ),
                       const SizedBox(width: 24),
                       Text(
-                        '${tempQty.toStringAsFixed(1)} L',
+                        '${formatQty(tempQty)} L',
                         style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w900),
                       ),
                       const SizedBox(width: 24),
                       IconButton.filledTonal(
                         icon: const Icon(Icons.add),
                         onPressed: () {
-                          setModalState(() => tempQty = double.parse((tempQty + 0.5).toStringAsFixed(1)));
+                          setModalState(() => tempQty = double.parse((tempQty + 0.25).toStringAsFixed(2)));
                         },
                       ),
                     ],
@@ -712,7 +713,7 @@ class _DeliveryScreenState extends State<DeliveryScreen> {
                   ),
                 ),
                 Text(
-                  'Volume: ${totalLiters.toStringAsFixed(1)} Liters',
+                  'Volume: ${formatQty(totalLiters)} Liters',
                   style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w900, color: Color(0xFF0284C7)),
                 ),
               ],
@@ -869,7 +870,7 @@ class _DeliveryScreenState extends State<DeliveryScreen> {
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
-                    '${item.productName}: ${item.quantity.toStringAsFixed(1)} ${item.unit}',
+                    '${item.productName}: ${formatQty(item.quantity)} ${item.unit}',
                     style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF334155)),
                   ),
                 ),

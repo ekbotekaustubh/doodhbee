@@ -61,13 +61,13 @@ if ($defaultQty <= 0) {
                             <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 text-slate-800 text-[11px] font-bold border border-slate-200">
                                 <span><?= $p['code'] === 'buffalo' ? '🐃' : ($p['code'] === 'cow' ? '🐄' : ($p['code'] === 'paneer' ? '🧀' : '🥛')) ?></span>
                                 <span><?= e($p['name']) ?>:</span>
-                                <strong class="text-slate-900"><?= number_format((float)$p['quantity'], 1) ?> <?= e($p['unit']) ?></strong>
+                                <strong class="text-slate-900"><?= formatQty($p['quantity']) ?> <?= e($p['unit']) ?></strong>
                                 <span class="text-slate-400 font-normal">(@ <?= formatMoney($p['unit_price']) ?>)</span>
                             </span>
                         <?php endforeach; ?>
                     </div>
                 <?php else: ?>
-                    <span>Quantity: <strong class="text-slate-800"><?= number_format($quantity, 1) ?> Units</strong></span>
+                    <span>Quantity: <strong class="text-slate-800"><?= formatQty($quantity) ?> Units</strong></span>
                 <?php endif; ?>
 
                 <?php if (!empty($item['notes'])): ?>
@@ -93,7 +93,7 @@ if ($defaultQty <= 0) {
         <div class="mr-2 text-right">
             <div class="text-xs text-slate-400 font-semibold uppercase tracking-wider">Shift Qty</div>
             <div class="text-lg font-black <?= $status === 'delivered' ? 'text-emerald-700' : ($status === 'skipped' ? 'text-rose-600' : 'text-slate-500') ?>">
-                <?= number_format($quantity, 1) ?> <span class="text-xs font-bold">L</span>
+                <?= formatQty($quantity) ?> <span class="text-xs font-bold">L</span>
             </div>
         </div>
 
@@ -160,15 +160,15 @@ if ($defaultQty <= 0) {
                                             <span class="text-[10px] text-slate-500 font-bold"><?= formatMoney($p['unit_price']) ?>/<?= e($p['unit']) ?></span>
                                         </div>
                                         <div class="flex items-center justify-between gap-2">
-                                            <button type="button" @click="pqty = Math.max(0, (parseFloat(pqty) - 0.5)).toFixed(1)" class="w-8 h-8 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 font-black text-sm">
-                                                -0.5
+                                            <button type="button" @click="pqty = String(Math.max(0, Math.round(((parseFloat(pqty) || 0) - 0.25) * 100) / 100))" class="min-w-[2.75rem] h-8 px-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 font-black text-xs">
+                                                -0.25
                                             </button>
                                             <div class="flex items-center gap-1">
                                                 <input type="number" step="0.25" min="0" max="100" name="product_items[<?= (int)$p['product_id'] ?>]" x-model="pqty" class="w-20 text-center font-black text-base py-1 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500">
                                                 <span class="text-xs font-bold text-slate-500"><?= e($p['unit']) ?></span>
                                             </div>
-                                            <button type="button" @click="pqty = (parseFloat(pqty) + 0.5).toFixed(1)" class="w-8 h-8 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 font-black text-sm">
-                                                +0.5
+                                            <button type="button" @click="pqty = String(Math.round(((parseFloat(pqty) || 0) + 0.25) * 100) / 100)" class="min-w-[2.75rem] h-8 px-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 font-black text-xs">
+                                                +0.25
                                             </button>
                                         </div>
                                     </div>
@@ -177,12 +177,12 @@ if ($defaultQty <= 0) {
                         <?php else: ?>
                             <!-- Single/Legacy Quick Increment/Decrement Buttons -->
                             <div class="flex items-center justify-center gap-3 mb-3">
-                                <button type="button" @click="qty = Math.max(0, (parseFloat(qty) - 0.5)).toFixed(1)" class="w-10 h-10 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-black text-lg border border-slate-300 flex items-center justify-center">
-                                    -0.5
+                                <button type="button" @click="qty = String(Math.max(0, Math.round(((parseFloat(qty) || 0) - 0.25) * 100) / 100))" class="min-w-[3.25rem] h-10 px-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-black text-sm border border-slate-300 flex items-center justify-center">
+                                    -0.25
                                 </button>
                                 <input type="number" step="0.25" min="0" max="100" name="quantity" x-model="qty" class="w-24 text-center font-black text-xl py-1.5 border-2 border-blue-400 rounded-xl focus:ring-2 focus:ring-blue-500">
-                                <button type="button" @click="qty = (parseFloat(qty) + 0.5).toFixed(1)" class="w-10 h-10 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-black text-lg border border-slate-300 flex items-center justify-center">
-                                    +0.5
+                                <button type="button" @click="qty = String(Math.round(((parseFloat(qty) || 0) + 0.25) * 100) / 100)" class="min-w-[3.25rem] h-10 px-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-black text-sm border border-slate-300 flex items-center justify-center">
+                                    +0.25
                                 </button>
                             </div>
                         <?php endif; ?>

@@ -59,12 +59,12 @@
             </div>
             <div>
                 <div class="text-2xl md:text-3xl font-black text-slate-900">
-                    <?= number_format($todayLiters, 1) ?> <span class="text-sm font-semibold text-slate-500">Liters</span>
+                    <?= formatQty($todayLiters) ?> <span class="text-sm font-semibold text-slate-500">Liters</span>
                 </div>
                 <div class="text-[11px] font-semibold text-slate-500 mt-1 flex items-center gap-2">
-                    <span>🌅 M: <?= number_format($runSheetMorning['stats']['total_liters'], 1) ?>L</span>
+                    <span>🌅 M: <?= formatQty($runSheetMorning['stats']['total_liters']) ?>L</span>
                     <span>•</span>
-                    <span>🌆 E: <?= number_format($runSheetEvening['stats']['total_liters'], 1) ?>L</span>
+                    <span>🌆 E: <?= formatQty($runSheetEvening['stats']['total_liters']) ?>L</span>
                 </div>
                 <?php 
                 $combinedProductTotals = [];
@@ -80,7 +80,7 @@
                 <?php if (!empty($combinedProductTotals)): ?>
                     <div class="text-[10px] text-blue-700 font-bold mt-1 space-x-1.5 flex flex-wrap">
                         <?php foreach ($combinedProductTotals as $pName => $pData): ?>
-                            <span><?= e($pName) ?>: <?= number_format($pData['quantity'], 1) ?><?= e($pData['unit']) ?></span>
+                            <span><?= e($pName) ?>: <?= formatQty($pData['quantity']) ?><?= e($pData['unit']) ?></span>
                         <?php endforeach; ?>
                     </div>
                 <?php endif; ?>
@@ -210,7 +210,7 @@
                         </div>
                         <div class="text-right">
                             <span class="text-sm font-black <?= $rd['status'] === 'delivered' ? 'text-emerald-700' : 'text-slate-400' ?>">
-                                <?= (float)$rd['quantity'] > 0 ? number_format((float)$rd['quantity'], 1) . ' L' : '0 L' ?>
+                                <?= (float)$rd['quantity'] > 0 ? formatQty($rd['quantity']) . ' L' : '0 L' ?>
                             </span>
                             <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                                 <?= e($rd['status']) ?>

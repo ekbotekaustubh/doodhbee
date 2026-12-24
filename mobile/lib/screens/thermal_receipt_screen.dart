@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../core/api/api_client.dart';
 import '../core/constants/api_constants.dart';
+import '../core/utils/json_parsers.dart';
 
 class ThermalReceiptScreen extends StatefulWidget {
   final int invoiceId;
@@ -102,7 +103,7 @@ class _ThermalReceiptScreenState extends State<ThermalReceiptScreen> {
     buffer.writeln('--------------------------------');
     buffer.writeln('Item                 Qty   Total');
     buffer.writeln('--------------------------------');
-    buffer.writeln('Milk Deliveries   ${totalUnits.toStringAsFixed(1)}L  ₹${milkSubtotal.toStringAsFixed(2)}');
+    buffer.writeln('Milk Deliveries   ${formatQty(totalUnits)}L  ₹${milkSubtotal.toStringAsFixed(2)}');
     if (chargesTotal > 0) {
       buffer.writeln('Additional Fees           ₹${chargesTotal.toStringAsFixed(2)}');
     }
@@ -110,7 +111,7 @@ class _ThermalReceiptScreenState extends State<ThermalReceiptScreen> {
       buffer.writeln('GST / Taxes               ₹${taxAmount.toStringAsFixed(2)}');
     }
     if (prevBalance > 0) {
-      buffer.writeln('Previous Due              ₹${prevBalance.toStringAsFixed(2)}');
+      buffer.writeln('Pending Amount            ₹${prevBalance.toStringAsFixed(2)}');
     }
     buffer.writeln('--------------------------------');
     buffer.writeln('TOTAL BILLED:        ₹${finalAmount.toStringAsFixed(2)}');

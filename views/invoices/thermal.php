@@ -135,7 +135,7 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
             </tr>
             <tr class="font-bold">
                 <td>Total Liters:</td>
-                <td class="text-right"><?= number_format((float)$invoice['total_units'], 1) ?> L</td>
+                <td class="text-right"><?= formatQty($invoice['total_units']) ?> L</td>
             </tr>
         </table>
     </div>
@@ -148,7 +148,7 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
                     <tr>
                         <td style="padding-bottom: 2px;">
                             <div class="font-bold"><?= e($prod['name']) ?></div>
-                            <div style="font-size: 8px;"><?= number_format((float)$prod['total_units'], 1) ?> <?= e($prod['unit']) ?> @ <?= formatMoney($prod['unit_price']) ?></div>
+                            <div style="font-size: 8px;"><?= formatQty($prod['total_units']) ?> <?= e($prod['unit']) ?> @ <?= formatMoney($prod['unit_price']) ?></div>
                         </td>
                         <td class="text-right font-bold" style="vertical-align: top;"><?= formatMoney($prod['subtotal']) ?></td>
                     </tr>
@@ -157,7 +157,7 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
                 <tr>
                     <td style="padding-bottom: 2px;">
                         <div class="font-bold"><?= formatMilkTypeText($invoice['milk_types'] ?? ($breakdown['customer']['milk_types'] ?? 'cow')) ?> Total</div>
-                        <div style="font-size: 8px;"><?= number_format((float)$invoice['total_units'], 1) ?>L @ <?= formatMoney($breakdown['customer_rate'] ?? 65) ?>/L</div>
+                        <div style="font-size: 8px;"><?= formatQty($invoice['total_units']) ?>L @ <?= formatMoney($breakdown['customer_rate'] ?? 65) ?>/L</div>
                     </td>
                     <td class="text-right font-bold" style="vertical-align: top;"><?= formatMoney($invoice['milk_subtotal']) ?></td>
                 </tr>

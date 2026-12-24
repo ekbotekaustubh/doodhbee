@@ -145,7 +145,7 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
                 </div>
                 <div class="flex justify-between text-emerald-700 font-bold">
                     <span>✓ Delivered Days:</span>
-                    <span><?= $breakdown['delivered_days'] ?? 0 ?> Days (<?= number_format((float)$invoice['total_units'], 1) ?> Liters)</span>
+                    <span><?= $breakdown['delivered_days'] ?? 0 ?> Days (<?= formatQty($invoice['total_units']) ?> Liters)</span>
                 </div>
                 <div class="flex justify-between text-rose-700 font-bold">
                     <span>✗ Skipped / Missed Days:</span>
@@ -184,7 +184,7 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
                                 <div class="flex items-center justify-between text-xs">
                                     <div class="flex items-center gap-1.5">
                                         <span class="font-bold text-slate-800"><?= e($prod['name']) ?>:</span>
-                                        <span class="text-slate-500 font-mono"><?= number_format((float)$prod['total_units'], 2) ?> <?= e($prod['unit']) ?> @ <?= formatMoney($prod['unit_price']) ?>/<?= e($prod['unit']) ?></span>
+                                        <span class="text-slate-500 font-mono"><?= formatQty($prod['total_units']) ?> <?= e($prod['unit']) ?> @ <?= formatMoney($prod['unit_price']) ?>/<?= e($prod['unit']) ?></span>
                                     </div>
                                     <div class="font-bold text-slate-900"><?= formatMoney($prod['subtotal']) ?></div>
                                 </div>
@@ -192,7 +192,7 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
                         </div>
                     <?php else: ?>
                         <div class="text-xs text-slate-500">
-                            <?= number_format((float)$invoice['total_units'], 2) ?> Liters delivered × <?= formatMoney($breakdown['customer_rate'] ?? 65.00) ?>/L
+                            <?= formatQty($invoice['total_units']) ?> Liters delivered × <?= formatMoney($breakdown['customer_rate'] ?? 65.00) ?>/L
                         </div>
                     <?php endif; ?>
                 </div>
@@ -425,7 +425,7 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
                                 <div class="my-1 text-center">
                                     <?php if ($st === 'delivered'): ?>
                                         <div class="font-black text-sm text-emerald-800">
-                                            <?= number_format($qty, 1) ?><span class="text-[10px] font-bold ml-0.5">L</span>
+                                            <?= formatQty($qty) ?><span class="text-[10px] font-bold ml-0.5">L</span>
                                         </div>
                                     <?php elseif ($st === 'skipped'): ?>
                                         <div class="text-[11px] font-black text-rose-700">
@@ -484,7 +484,7 @@ $balanceDue = (float)($summary['balance_due'] ?? $summary['balance_remaining'] ?
                                             <?= e($it['status']) ?>
                                         </span>
                                     </td>
-                                    <td class="p-2.5 text-right font-black"><?= number_format((float)$it['quantity'], 1) ?> L</td>
+                                    <td class="p-2.5 text-right font-black"><?= formatQty($it['quantity']) ?> L</td>
                                     <td class="p-2.5 text-right text-slate-500"><?= formatMoney($breakdown['customer_rate'] ?? 65.00) ?></td>
                                     <td class="p-2.5 text-right font-black <?= (float)$it['amount'] > 0 ? 'text-slate-900' : 'text-slate-400' ?>">
                                         <?= formatMoney($it['amount']) ?>

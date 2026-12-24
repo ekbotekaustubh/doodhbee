@@ -3,6 +3,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../core/api/api_client.dart';
 import '../core/constants/api_constants.dart';
+import '../core/utils/json_parsers.dart';
 import 'thermal_receipt_screen.dart';
 
 class InvoiceDetailScreen extends StatefulWidget {
@@ -529,7 +530,7 @@ class _InvoiceDetailScreenState extends State<InvoiceDetailScreen> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text('Total Milk Volume:'),
-                        Text('${totalUnits.toStringAsFixed(1)} Liters', style: const TextStyle(fontWeight: FontWeight.bold)),
+                        Text('${formatQty(totalUnits)} Liters', style: const TextStyle(fontWeight: FontWeight.bold)),
                       ],
                     ),
                     if (previousBalance > 0) ...[

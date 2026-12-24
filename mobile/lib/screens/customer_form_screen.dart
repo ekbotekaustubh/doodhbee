@@ -859,7 +859,7 @@ class _CustomerFormScreenState extends State<CustomerFormScreen> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    '${activeSubs.length} product(s) • ${totalQty.toStringAsFixed(2)} units/day',
+                    '${activeSubs.length} product(s) • ${formatQty(totalQty)} units/day',
                     style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF1E3A8A)),
                   ),
                   Text(

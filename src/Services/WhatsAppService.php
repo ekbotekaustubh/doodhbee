@@ -84,7 +84,15 @@ final class WhatsAppService
             $balNum = $summary['balance_due'];
         }
 
-        $totalUnits = number_format((float)$invoice['total_units'], 1);
+        $totalUnits = formatQty($invoice['total_units']);
+        $chargesNum = (float)($invoice['additional_charges_total'] ?? 0);
+        $taxNum = (float)($invoice['tax_amount'] ?? 0);
+        $prevBalNum = max(0.0, (float)($invoice['previous_balance'] ?? 0));
+        $milkSubtotalNum = isset($invoice['milk_subtotal'])
+            ? (float)$invoice['milk_subtotal']
+            : max(0.0, $finalAmtNum - $prevBalNum - $chargesNum - $taxNum);
+        $milkSubtotalFmt = number_format($milkSubtotalNum, 2);
+        $prevBalFmt = number_format($prevBalNum, 2);
         $businessName = !empty($tenant['business_name']) ? $tenant['business_name'] : 'DoodhBee Dairy';
         $customerName = !empty($invoice['customer_name']) ? $invoice['customer_name'] : 'Valued Customer';
         $statusLabel = match ($invoice['payment_status'] ?? 'unpaid') {
@@ -101,14 +109,20 @@ final class WhatsAppService
             "Your milk delivery bill for *{$monthName}* is ready:",
             "",
             "• Total Delivered: *{$totalUnits} L*",
-            "• Total Amount: *₹{$finalAmt}*",
+            "• Milk Amount: *₹{$milkSubtotalFmt}*",
         ];
 
-        // Previous balance note if any
-        if (!empty($invoice['previous_balance']) && (float)$invoice['previous_balance'] > 0) {
-            $prevBal = number_format((float)$invoice['previous_balance'], 2);
-            $lines[] = "• Previous Outstanding: *₹{$prevBal}*";
+        if ($chargesNum > 0) {
+            $lines[] = "• Additional Charges: *₹" . number_format($chargesNum, 2) . "*";
         }
+        if ($taxNum > 0) {
+            $lines[] = "• Tax / GST: *₹" . number_format($taxNum, 2) . "*";
+        }
+
+        if ($prevBalNum > 0) {
+            $lines[] = "• Pending Amount (Previous Outstanding): *₹{$prevBalFmt}*";
+        }
+        $lines[] = "• Total Amount: *₹{$finalAmt}*";
 
         if ($paidNum > 0) {
             $paidFmt = number_format($paidNum, 2);

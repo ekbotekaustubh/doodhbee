@@ -97,7 +97,7 @@ if ($nextMonth > 12) {
         <div class="p-4 bg-white rounded-2xl border border-slate-200 shadow-sm">
             <span class="text-xs font-bold text-slate-400 uppercase tracking-wider block">Total Litres</span>
             <div class="text-2xl font-black text-blue-600 mt-1 flex items-baseline gap-1">
-                <span x-text="totals.totalLitres.toFixed(1)"><?= number_format((float)($summary['total_litres'] ?? 0), 1) ?></span>
+                <span x-text="formatQty(totals.totalLitres)"><?= formatQty($summary['total_litres'] ?? 0) ?></span>
                 <span class="text-xs text-slate-500 font-bold">L</span>
             </div>
             <span class="text-[11px] text-slate-400 mt-0.5 block"><?= $monthName ?> <?= $year ?></span>
@@ -260,8 +260,8 @@ if ($nextMonth > 12) {
 
                                 <!-- Day Litres -->
                                 <td class="p-3 text-right whitespace-nowrap font-black text-slate-800">
-                                    <span x-text="getDayLitres('<?= $dateStr ?>').toFixed(1)">
-                                        <?= number_format((float)$d['total_quantity'], 1) ?>
+                                    <span x-text="formatQty(getDayLitres('<?= $dateStr ?>'))">
+                                        <?= formatQty($d['total_quantity']) ?>
                                     </span>
                                     <span class="text-[10px] text-slate-400 font-normal">L</span>
                                 </td>
@@ -291,7 +291,7 @@ if ($nextMonth > 12) {
             <!-- Sticky Save Bar -->
             <div class="p-4 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div class="flex items-center gap-4 text-xs font-bold text-slate-600">
-                    <span>Delivered Litres: <strong class="text-blue-700 text-sm" x-text="totals.totalLitres.toFixed(1)">0.0</strong> L</span>
+                    <span>Delivered Litres: <strong class="text-blue-700 text-sm" x-text="formatQty(totals.totalLitres)">0</strong> L</span>
                     <span>•</span>
                     <span>Total Bill: <strong class="text-emerald-700 text-sm">₹<span x-text="totals.totalAmount.toFixed(2)">0.00</span></strong></span>
                 </div>
@@ -430,6 +430,10 @@ function milkCardManager() {
         },
         init() {
             this.recalculateTotals();
+        },
+        formatQty(val) {
+            const n = Math.round((parseFloat(val) || 0) * 100) / 100;
+            return n.toLocaleString('en-US', { maximumFractionDigits: 2 });
         },
         getDayLitres(dateStr) {
             const d = this.days[dateStr];
